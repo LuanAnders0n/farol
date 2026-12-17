@@ -1,0 +1,48 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseJsonc } from './jsonc.js';
+export const CONFIG_FILE = 'farol.config.json';
+export const DEFAULT_CONFIG = {
+    failOn: ['blocker', 'critical'],
+    maxDuplicationPercent: null,
+    ignore: [
+        '**/node_modules/**', '**/dist/**', '**/build/**', '**/coverage/**', '**/bin/**', '**/obj/**', '**/.farol/**',
+        // saídas de build e cache de frameworks (milhares de arquivos gerados)
+        '**/.next/**', '**/out/**', '**/.nuxt/**', '**/.output/**', '**/.svelte-kit/**', '**/.angular/**',
+        '**/.turbo/**', '**/.vercel/**', '**/.cache/**', '**/storybook-static/**', '**/*.min.js',
+    ],
+    collectors: {},
+    severityOverrides: {},
+    coverage: { minPercent: null, minNewCodePercent: null },
+    semgrep: {},
+    ai: { provider: 'anthropic' },
+};
+export function loadConfig(root) {
+    const file = path.join(root, CONFIG_FILE);
+    if (!existsSync(file))
+        return structuredClone(DEFAULT_CONFIG);
+    let user;
+    try {
+        // aceita comentários, vírgula sobrando e BOM (comum em arquivos salvos pelo Windows)
+        user = parseJsonc(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    }
+    catch (err) {
+        const msg = err.message;
+        const hint = /after JSON/.test(msg)
+            ? ' Sobrou texto depois do último "}" (outra chave "}", um ``` colado junto ou um segundo objeto). Apague tudo o que vem depois do fechamento.'
+            : ' Confira aspas, vírgulas entre os itens e se cada { tem seu }.';
+        console.error(`✘ ${CONFIG_FILE} inválido: ${msg}.${hint}`);
+        process.exit(2);
+    }
+    return {
+        ...DEFAULT_CONFIG,
+        ...user,
+        ignore: [...DEFAULT_CONFIG.ignore, ...(user.ignore ?? [])],
+        collectors: { ...DEFAULT_CONFIG.collectors, ...user.collectors },
+        severityOverrides: { ...DEFAULT_CONFIG.severityOverrides, ...user.severityOverrides },
+        coverage: { ...DEFAULT_CONFIG.coverage, ...user.coverage },
+        semgrep: { ...DEFAULT_CONFIG.semgrep, ...user.semgrep },
+        ai: { ...DEFAULT_CONFIG.ai, ...user.ai },
+    };
+}
+export const isEnabled = (cfg, name) => cfg.collectors[name] !== false;

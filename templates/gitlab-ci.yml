@@ -1,0 +1,58 @@
+# Cole no .gitlab-ci.yml do projeto (use só o job da stack do repositório).
+# FAROL_PACKAGE: de onde instalar o Farol (registry npm do GitLab, tarball ou git URL).
+variables:
+  FAROL_PACKAGE: "farol"
+  # histórico suficiente para o Farol achar a base do MR (gate só no código novo)
+  GIT_DEPTH: "100"
+
+.farol:
+  stage: test
+  script:
+    # Em MRs, o Farol usa CI_MERGE_REQUEST_DIFF_BASE_SHA automaticamente: o gate considera só o código novo.
+    - farol analyze
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths: [.farol/]
+    # no MR aparece o link "Relatorio Farol"; o report.html abre direto no navegador
+    # (Job → Browse → .farol/report.html)
+    expose_as: "Relatorio Farol"
+    reports:
+      codequality: .farol/gl-code-quality.json
+  # mantém o histórico (gráfico de evolução do report.html) entre pipelines da mesma branch
+  cache:
+    key: farol-$CI_COMMIT_REF_SLUG
+    paths: [.farol/history.jsonl]
+    when: always
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# ---------- JS/TS: front ou API Node/Nest (pnpm) ----------
+farol:node:
+  extends: .farol
+  image: node:22
+  before_script:
+    - corepack enable
+    - pnpm install --frozen-lockfile
+    - npm install -g "$FAROL_PACKAGE"
+    # opcional: cobertura de testes (o Farol lê coverage/lcov.info)
+    # - pnpm vitest run --coverage --coverage.reporter=lcov
+    # opcional: Semgrep (regras de segurança extras)
+    # - apt-get update -qq && apt-get install -y -qq python3-pip > /dev/null && pip install -q --break-system-packages semgrep
+
+# ---------- Back-end (.NET) ----------
+# Troque a tag da imagem pela versão do SDK que o projeto usa (8.0, 9.0, 10.0...).
+farol:dotnet:
+  extends: .farol
+  image: mcr.microsoft.com/dotnet/sdk:8.0
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq nodejs npm > /dev/null
+    - npm install -g "$FAROL_PACKAGE"
+    # opcional: cobertura de testes (o Farol acha os coverage.cobertura.xml)
+    # - dotnet test --collect "XPlat Code Coverage"
+
+# ---------- Opcional: enviar também para o SonarQube Community ----------
+# Rode depois do farol e passe o SARIF gerado:
+#   sonar-scanner -Dsonar.sarifReportPaths=.farol/farol.sarif
+# (.NET usa o dotnet-sonarscanner: /d:sonar.sarifReportPaths=.farol/farol.sarif)

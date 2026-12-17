@@ -1,0 +1,33 @@
+# Gerado por "farol init". Severidades das regras C# usadas pelo Farol.
+# Ajuste à vontade: none | silent | suggestion | warning | error
+is_global = true
+global_level = -1
+
+# --- código morto ---
+dotnet_diagnostic.IDE0051.severity = warning   # membro privado sem uso
+dotnet_diagnostic.IDE0052.severity = warning   # membro privado lido nunca
+dotnet_diagnostic.IDE0059.severity = warning   # atribuição desnecessária
+dotnet_diagnostic.IDE0060.severity = warning   # parâmetro sem uso
+
+# --- confiabilidade ---
+dotnet_diagnostic.CA2000.severity = warning    # IDisposable não liberado
+dotnet_diagnostic.CA2016.severity = warning    # CancellationToken não repassado
+dotnet_diagnostic.CA1849.severity = warning    # chamada síncrona dentro de método async
+dotnet_diagnostic.S3776.severity = warning     # complexidade cognitiva alta
+
+# --- async ---
+dotnet_diagnostic.VSTHRD002.severity = warning # .Result/.Wait() (deadlock)
+dotnet_diagnostic.VSTHRD100.severity = warning # async void
+dotnet_diagnostic.VSTHRD110.severity = warning # Task retornada e ignorada
+
+# --- ruído: desligado ---
+dotnet_diagnostic.VSTHRD200.severity = none    # sufixo "Async" no nome
+dotnet_diagnostic.VSTHRD111.severity = none    # ConfigureAwait
+dotnet_diagnostic.MA0004.severity = none       # ConfigureAwait (Meziantou)
+dotnet_diagnostic.MA0048.severity = none       # nome do arquivo = nome do tipo
+dotnet_diagnostic.MA0016.severity = none       # preferir interfaces de coleção
+dotnet_diagnostic.MA0051.severity = none       # método longo (já coberto por S3776)
+dotnet_diagnostic.S1135.severity = none        # comentários TODO
+dotnet_diagnostic.CA2007.severity = none       # ConfigureAwait (irrelevante em ASP.NET Core)
+dotnet_diagnostic.RCS1090.severity = none      # ConfigureAwait (Roslynator)
+dotnet_diagnostic.CA1848.severity = suggestion # LoggerMessage delegates

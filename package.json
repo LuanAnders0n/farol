@@ -1,0 +1,40 @@
+{
+  "name": "farol",
+  "version": "0.2.2",
+  "description": "Analisador de código próprio (estilo SonarQube) para front-end JS/TS e C#/.NET",
+  "type": "module",
+  "bin": {
+    "farol": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "configs",
+    "templates"
+  ],
+  "engines": {
+    "node": ">=18.18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@eslint/js": "^9.39.0",
+    "@secretlint/node": "^11.7.1",
+    "@secretlint/secretlint-rule-preset-recommend": "^11.7.1",
+    "angular-eslint": "^22.8.0",
+    "eslint": "^9.39.0",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-sonarjs": "^4.2.3",
+    "globals": "^16.5.0",
+    "jscpd": "^4.3.0",
+    "knip": "^5.88.1",
+    "secretlint": "^11.7.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.76.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  }
+}

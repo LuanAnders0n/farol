@@ -1,0 +1,28 @@
+<!--
+  Gerado por "farol init". Vale para todos os projetos abaixo desta pasta.
+  Liga os analisadores Roslyn que o Farol lê durante o "dotnet build".
+-->
+<Project>
+  <PropertyGroup>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <!-- faz as regras IDE (ex.: membro privado sem uso) rodarem no build, não só no editor -->
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Regras do SonarQube para C# (bugs, vulnerabilidades, complexidade cognitiva) -->
+    <PackageReference Include="SonarAnalyzer.CSharp" Version="10.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+    <!-- Centenas de regras extras de qualidade -->
+    <PackageReference Include="Roslynator.Analyzers" Version="4.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+    <!-- Bugs de async: deadlock com .Result/.Wait(), async void, Task não aguardada -->
+    <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="17.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+    <!-- Boas práticas e armadilhas comuns do .NET (CancellationToken, comparação de strings...) -->
+    <PackageReference Include="Meziantou.Analyzer" Version="2.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Severidades das regras definidas pelo Farol (não mexe no seu .editorconfig) -->
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)farol.globalconfig" />
+  </ItemGroup>
+</Project>
