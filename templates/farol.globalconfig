@@ -20,7 +20,18 @@ dotnet_diagnostic.VSTHRD002.severity = warning # .Result/.Wait() (deadlock)
 dotnet_diagnostic.VSTHRD100.severity = warning # async void
 dotnet_diagnostic.VSTHRD110.severity = warning # Task retornada e ignorada
 
+# --- recursos e async (IDisposableAnalyzers, AsyncFixer, APIs proibidas) ---
+dotnet_diagnostic.IDISP001.severity = warning  # IDisposable criado e não liberado
+dotnet_diagnostic.IDISP004.severity = warning  # IDisposable criado e ignorado
+dotnet_diagnostic.IDISP006.severity = warning  # classe com campo IDisposable não implementa IDisposable
+dotnet_diagnostic.AsyncFixer02.severity = warning # chamada bloqueante dentro de método async
+dotnet_diagnostic.AsyncFixer03.severity = warning # async void
+dotnet_diagnostic.AsyncFixer04.severity = warning # Task fire-and-forget dentro de using
+dotnet_diagnostic.RS0030.severity = warning    # API proibida (BannedSymbols.txt)
+
 # --- ruído: desligado ---
+dotnet_diagnostic.AsyncFixer01.severity = none # async/await "desnecessário" (estilo)
+dotnet_diagnostic.IDISP013.severity = none     # await dentro de using (estilo)
 dotnet_diagnostic.VSTHRD200.severity = none    # sufixo "Async" no nome
 dotnet_diagnostic.VSTHRD111.severity = none    # ConfigureAwait
 dotnet_diagnostic.MA0004.severity = none       # ConfigureAwait (Meziantou)

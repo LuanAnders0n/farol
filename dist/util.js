@@ -1,14 +1,16 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 export const FAROL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** Executa um comando sem shell (exceto .cmd no Windows), sem nunca lançar exceção. */
 export function run(cmd, args, opts) {
     return new Promise((resolve) => {
-        const isWinScript = process.platform === 'win32' && ['npm', 'pnpm', 'yarn', 'npx'].includes(cmd);
-        const child = spawn(isWinScript ? `${cmd}.cmd` : cmd, args, {
+        // no Windows estes vêm como .cmd/.bat e precisam do shell para rodar
+        const isWinScript = process.platform === 'win32' && /^(npm|pnpm|yarn|npx|mvn|gradle|pmd)$|(mvnw|gradlew)(\.cmd|\.bat)?$/i.test(path.basename(cmd));
+        const winCmd = /^(npm|pnpm|yarn|npx|mvn)$/.test(cmd) ? `${cmd}.cmd` : cmd;
+        const child = spawn(isWinScript ? winCmd : cmd, args, {
             cwd: opts.cwd,
             shell: isWinScript,
             env: { ...process.env, ...opts.env },
@@ -58,7 +60,7 @@ export function fingerprint(...parts) {
 export function makeFinding(f, overrides) {
     const severity = overrides[f.ruleId] ?? f.severity;
     // dependência/cobertura: a mensagem muda (nova CVE, outras linhas), mas é a "mesma" issue
-    const stableMsg = f.category === 'dependency' || f.category === 'coverage' ? '' : f.message;
+    const stableMsg = f.category === 'dependency' || f.category === 'coverage' || f.category === 'license' ? '' : f.message;
     return { ...f, severity, fingerprint: fingerprint(f.tool, f.ruleId, f.file, stableMsg) };
 }
 export function readJson(file) {
@@ -83,5 +85,23 @@ export function parseJsonLoose(text) {
 }
 export const categoryLabel = {
     bug: 'Bug', vulnerability: 'Vulnerabilidade', 'code-smell': 'Code smell',
-    duplication: 'Duplicação', dependency: 'Dependência', coverage: 'Cobertura',
+    duplication: 'Duplicação', dependency: 'Dependência', coverage: 'Cobertura', license: 'Licença',
 };
+/** Acha um executável: no ambiente virtual do projeto (.venv/venv) ou no PATH. Devolve null se não existir. */
+export async function findTool(name, root, versionArgs = ['--version']) {
+    const win = process.platform === 'win32';
+    const local = ['.venv', 'venv'].flatMap((v) => win
+        ? [path.join(root, v, 'Scripts', `${name}.exe`)]
+        : [path.join(root, v, 'bin', name)]);
+    for (const p of local)
+        if (existsSync(p))
+            return p;
+    const r = await run(name, versionArgs, { cwd: root, timeoutMs: 30_000 });
+    return r.notFound || (r.code !== 0 && !r.stdout && !r.stderr) ? null : name;
+}
+/** Pasta de cache entre execuções (ESLint, tsc, Ruff, PMD). Fica em .farol/cache. */
+export function cacheDir(root, ...sub) {
+    const dir = path.join(root, '.farol', 'cache', ...sub);
+    mkdirSync(dir, { recursive: true });
+    return dir;
+}

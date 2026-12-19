@@ -120,7 +120,8 @@ export function markNew(findings: Finding[], baseline: Baseline | null, changed?
   for (const f of findings) {
     let isNew = true;
     if (baseline && (budget[f.fingerprint] ?? 0) > 0) { budget[f.fingerprint]!--; isNew = false; }
-    if (isNew && changed && !(f.severity === 'blocker' && f.category === 'bug')) {
+    // problema em tempo de execução (smoke) não tem "linha alterada": sempre conta
+    if (isNew && changed && f.tool !== 'smoke' && !(f.severity === 'blocker' && f.category === 'bug')) {
       const lines = changed.get(f.file);
       if (!lines) isNew = false;
       else if (!FILE_LEVEL(f)) {

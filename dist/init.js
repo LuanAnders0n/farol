@@ -29,6 +29,11 @@ export function init(root) {
             copyFileSync(tpl('farol.globalconfig'), gc);
             say('+ farol.globalconfig');
         }
+        const banned = path.join(root, 'BannedSymbols.txt');
+        if (!existsSync(banned)) {
+            copyFileSync(tpl('BannedSymbols.txt'), banned);
+            say('+ BannedSymbols.txt (APIs proibidas: .Result, .Wait(), new HttpClient()...)');
+        }
         const props = path.join(root, 'Directory.Build.props');
         const cpm = existsSync(path.join(root, 'Directory.Packages.props'));
         if (existsSync(props) || cpm) {

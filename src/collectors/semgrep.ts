@@ -9,7 +9,7 @@ interface SemgrepResult {
   extra: { message: string; severity: string; metadata?: { category?: string; source?: string; references?: string[]; cwe?: string | string[] } };
 }
 
-const DEFAULT_CONFIGS: Record<Stack, string[]> = { node: ['p/javascript', 'p/typescript'], dotnet: ['p/csharp'] };
+const DEFAULT_CONFIGS: Record<Stack, string[]> = { node: ['p/javascript', 'p/typescript'], dotnet: ['p/csharp'], python: ['p/python'], java: ['p/java'] };
 const SEV: Record<string, Severity> = { ERROR: 'critical', WARNING: 'major', INFO: 'minor' };
 /** Pasta de regras próprias do time (YAML do Semgrep), se existir no repositório */
 export const LOCAL_RULES_DIR = 'farol-rules';

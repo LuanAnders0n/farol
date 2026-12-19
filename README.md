@@ -1,6 +1,6 @@
 # 🔦 Farol
 
-Analisador de código próprio no estilo SonarQube, para projetos JS/TS (React, Angular, Vue, NestJS, Express...) e C#/.NET.
+Analisador de código próprio no estilo SonarQube, para projetos JS/TS (React, Angular, Vue, NestJS, Express...), C#/.NET, Python e Java, além de Dockerfiles.
 Ele orquestra ferramentas consolidadas, normaliza os achados, aplica um quality gate que olha **só para o código novo** e gera relatórios para você, para o GitLab e para o SonarQube.
 
 ## Instalação
@@ -18,6 +18,9 @@ farol init
 | `farol analyze` | Análise completa + gate. Abra `.farol/report.html` |
 | `farol analyze --since origin/main` | Gate só no que mudou desde a main (no MR do GitLab isso é automático) |
 | `farol baseline` | Aceita os problemas atuais; a partir daí o gate barra só os **novos** |
+| `farol doctor` | Mostra quais ferramentas o projeto precisa e se estão instaladas |
+| `farol smoke` | Abre as rotas do front num navegador e procura quebras (ver abaixo) |
+| `farol smoke --login` | Faz login uma vez e salva a sessão para os próximos smoke tests |
 | `farol hook install` | Roda no pre-commit (só arquivos staged, em segundos) |
 | `farol fix` | Correções automáticas (`eslint --fix`, `dotnet format`) |
 | `farol explain` | Explica os achados com IA e sugere a correção |
@@ -25,7 +28,7 @@ farol init
 | `farol open` | Abre o último relatório no navegador |
 | `farol report` | Regera o `report.html` |
 
-Opções do `analyze`: `--only node|dotnet`, `--no-gate`, `--out <pasta>`, `--staged`, `--open` (abre o relatório no navegador ao terminar).
+Opções do `analyze`: `--only node|dotnet|python|java`, `--no-gate`, `--out <pasta>`, `--staged`, `--open` (abre o relatório no navegador ao terminar).
 
 Para abrir sempre, coloque `"openReport": true` no `farol.config.json` (nunca abre no CI).
 
@@ -39,12 +42,89 @@ Para abrir sempre, coloque `"openReport": true` no `farol.config.json` (nunca ab
 | JS/TS | `audit` | Dependências npm vulneráveis |
 | .NET | `dotnet-build` (analisadores .NET, SonarAnalyzer, Roslynator, Threading, Meziantou) | Null reference, deadlock async, IDisposable, SQL injection |
 | .NET | `nuget-audit` | Pacotes NuGet vulneráveis |
+| .NET | `nuget-outdated` | Pacotes NuGet deprecados e muito desatualizados |
+| .NET | `architecture-net` | Camadas pelas ProjectReference (Domain → Infrastructure, produção → teste) |
+| JS/TS | `licenses` | Dependências de produção com licença proibida (GPL, AGPL...) |
+| JS/TS | `eslint-farol` | Regras de estabilidade do Farol em projetos com ESLint próprio |
+| JS/TS | `tsc-strict` | O que o modo estrito acusaria (barra só no código novo) |
+| JS/TS | `outdated` | Pacotes deprecados e com 2+ versões major de atraso |
+| JS/TS | `architecture` | Imports circulares, devDependency em produção, regras de camadas |
+| Python | `ruff` (essencial, `pip install ruff`) | Bugs, segurança (regras do Bandit), `except` vazio, `print` |
+| Python | `pyright` (vem com o Farol) | Erros de tipo |
+| Python | `pip-audit` (`pip install pip-audit`) | Dependências vulneráveis |
+| Java | `java-build` (Maven/Gradle ou wrapper) | Erros de compilação e avisos do javac |
+| Java | `pmd` (recomendado) | Recurso não fechado, `catch` vazio, comparação errada, más práticas |
+| Java | `osv` (opcional, osv-scanner) | Dependências Maven/Gradle vulneráveis |
+| Docker | `hadolint` (opcional) | Boas práticas e erros no Dockerfile |
+| Docker | `trivy` (opcional) | Configuração insegura (Dockerfile, K8s, Terraform) e vulnerabilidades da imagem |
 | Ambos | `secrets` | Tokens, senhas e chaves no código (gitleaks se instalado, senão secretlint) |
 | Ambos | `jscpd` | Código duplicado |
 | Ambos | `semgrep` (opcional, `pip install semgrep`) | Regras de segurança extras + **regras próprias** em `farol-rules/` |
+| Todas | `lifecycle` | .NET, .NET Framework e Node em fim de suporte (csproj, global.json, .nvmrc, engines, Dockerfile, CI) |
 | Ambos | `coverage` | Lê `coverage/lcov.info` e `coverage.cobertura.xml`; aponta linhas novas sem teste |
 
-Os plugins de framework ligam sozinhos conforme o `package.json` (React, Angular, NestJS...).
+Os plugins de framework ligam sozinhos conforme o `package.json` (React, Angular, NestJS...). Em React, entram também as regras essenciais de acessibilidade (`jsx-a11y`).
+
+Python e Java usam ferramentas que não são de Node: rode `farol doctor` para ver o que falta instalar. Ferramenta **essencial** ausente reprova o gate (análise incompleta não passa); recomendada ou opcional só gera aviso.
+
+## Estabilidade (JS/TS e .NET)
+
+**Regras de estabilidade.** Além das regras padrão, o Farol traz um plugin ESLint próprio:
+
+- `farol/json-parse-in-try`: `JSON.parse` sem `try`;
+- `farol/fetch-needs-timeout`: `fetch` ou `axios.create` sem timeout;
+- `farol/no-swallowed-error`: `catch` ou `.catch()` que só faz `console`.
+
+Ele também liga as regras estritas do typescript-eslint (`any` vazando, `throw` de algo que não é `Error`, `return await` em `try`) e as do React Compiler (`setState` no render, render impuro). Em projetos com ESLint próprio, as regras do Farol rodam numa passada extra (`eslint-farol`), sem mexer na sua config. No .NET, o `farol init` adiciona IDisposableAnalyzers, AsyncFixer e uma lista de APIs proibidas (`BannedSymbols.txt`: `.Result`, `.Wait()`, `Thread.Sleep`, `new HttpClient()`, `DateTime.Now`).
+
+**Estrito no código novo.** O Farol checa o TypeScript com `--strict --noUncheckedIndexedAccess --noImplicitReturns --noFallthroughCasesInSwitch` e o C# com nullable ligado, sem mudar o `tsconfig` nem o `.csproj`. O que só aparece por causa do modo estrito:
+
+- **com referência de código novo** (MR, `--since`, pre-commit): barra só nas linhas alteradas;
+- **sem referência**: vira um resumo por arquivo, de severidade `info`.
+
+Assim o time migra aos poucos. Para desligar, use `"strict": { "typescript": false, "dotnet": false }`; para só avisar, `"severity": "major"`.
+
+**Fim de suporte.** As datas vêm do endoflife.date (com uma cópia embutida, de dez/2026, para quando não há rede). Hoje, **.NET 8 e 9 estão sem suporte desde 10/11/2026**, assim como o Node 20 desde 30/04/2026.
+
+**Arquitetura.** Regras próprias no config:
+```json
+"architecture": {
+  "rules": [{ "from": "src/components/**", "to": "src/api/**", "reason": "Componentes chamam a API pelos hooks" }],
+  "dotnet": [{ "from": "*.Application", "to": "*.Infrastructure", "reason": "Application depende só de abstrações" }]
+}
+```
+As regras padrão já cobrem: `Domain`/`Core` não referencia `Infrastructure`/`Api`; `Application` não referencia `Api`; produção não referencia projeto de teste.
+
+## Smoke test do front
+
+O `farol smoke` sobe o app, abre cada rota num navegador (o Chrome ou o Edge já instalados) e reprova o gate com:
+
+- **critical:** tela em branco, erro JavaScript não tratado, overlay de erro do Next/Vite, página 5xx;
+- **major:** erro no console, chamada de API 5xx, requisição falhando, rota 404.
+
+As rotas vêm do código (Next app/pages, React Router, Vue Router, Angular) e dos links encontrados navegando. Cada página com problema ganha uma captura de tela em `.farol/smoke/shots/`.
+
+```json
+"smoke": {
+  "url": "http://localhost:5173",
+  "start": "pnpm dev",
+  "params": { "id": "1" },
+  "routes": ["/relatorios"],
+  "ignoreConsole": ["Download the React DevTools"],
+  "ignoreRequests": ["google-analytics", "hotjar"],
+  "headers": { "Authorization": "Bearer ${FAROL_SMOKE_TOKEN}" }
+}
+```
+
+- **App com login:** rode `farol smoke --login` uma vez; a sessão fica em `.farol/smoke-auth.json`, fora do git. No CI, use `headers` com um token de teste numa variável protegida.
+- **Junto da análise:** `"inAnalyze": true` roda o smoke também dentro do `farol analyze`.
+- **No CI:** use o job `farol:smoke` do template, que faz o build e serve com `pnpm preview`.
+
+## Velocidade
+
+- Os coletores rodam **em paralelo** (2 por vez; ajuste com `"parallel": 4` em máquinas com mais núcleos).
+- ESLint, tsc, Ruff e PMD guardam **cache** em `.farol/cache`: da segunda execução em diante só reanalisam o que mudou. Numa base de 428 arquivos JS, a análise caiu de 19s para 5s.
+- No CI, o template mantém esse cache entre pipelines.
 
 ## Precisão: o gate só olha o que é novo
 
@@ -79,6 +159,10 @@ Um achado é **novo** quando não está no baseline e, havendo um diff, está nu
   "dotnetSolution": "src/App.sln",
   "coverage": { "minPercent": null, "minNewCodePercent": 70 },
   "semgrep": { "configs": ["p/javascript", "p/owasp-top-ten"] },
+  "parallel": 4,
+  "licenses": { "deny": ["GPL-*", "AGPL-*"], "warn": ["LGPL-*", "MPL-*"], "exceptions": { "pacote-x": "liberado pelo jurídico em 12/2026" } },
+  "java": { "pmdRuleset": "config/pmd.xml" },
+  "docker": { "image": "minha-api:latest" },
   "ai": { "provider": "openai", "baseUrl": "http://localhost:11434/v1", "model": "qwen2.5-coder" }
 }
 ```
@@ -149,11 +233,12 @@ sonar-scanner -Dsonar.sarifReportPaths=.farol/farol.sarif
 
 ```
 src/cli.ts             comandos
+src/runner.ts          execução paralela dos coletores, com progresso
 src/collectors/*.ts    um arquivo por ferramenta → Finding[]
 src/precision.ts       ignores, baseline, código novo, duplicatas
 src/git.ts             diff e arquivos staged
 src/ai.ts              cliente de IA (Anthropic / compatível com OpenAI)
-src/commands/*.ts      explain, fix, hook, stats, report
+src/commands/*.ts      doctor, explain, fix, hook, stats, open, report
 src/report/*.ts        HTML, SARIF, GitLab, terminal
 configs/ templates/    ESLint padrão, Directory.Build.props, globalconfig, CI
 ```

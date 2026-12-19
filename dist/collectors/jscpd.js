@@ -3,6 +3,8 @@ import { FAROL_ROOT, makeFinding, readJson, resolvePackageBin, runNodeBin, toRep
 const FORMATS = {
     node: ['javascript', 'typescript', 'jsx', 'tsx'],
     dotnet: ['csharp'],
+    python: ['python'],
+    java: ['java'],
 };
 export async function jscpdCollector(ctx, stacks) {
     const result = { tool: 'jscpd', findings: [], warnings: [] };

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isEnabled, loadConfig } from './config.js';
-import { detectNodeFlavor, detectStacks } from './detect.js';
+import { detectStacks, dockerfiles, stackLabel } from './detect.js';
 import { evaluateGate } from './gate.js';
 import { changedLines, gitInfo, stagedFiles } from './git.js';
 import { appendHistory, severityCounts } from './history.js';
@@ -12,16 +12,26 @@ import { applyIgnores, dedupe, loadBaseline, loadIgnoreRules, markNew, writeBase
 import { printSummary } from './report/console.js';
 import { toGitlabCodeQuality } from './report/gitlab.js';
 import { toSarif } from './report/sarif.js';
+import { runJobs, type Job } from './runner.js';
 import { SEVERITY_ORDER, type CollectorResult, type Context, type Finding, type Stack } from './types.js';
 import { auditCollector } from './collectors/npm-audit.js';
 import { coverageCollector } from './collectors/coverage.js';
 import { dotnetBuildCollector, dotnetVulnCollector } from './collectors/dotnet.js';
-import { eslintCollector } from './collectors/eslint.js';
+import { eslintCollector, projectHasEslintConfig } from './collectors/eslint.js';
 import { jscpdCollector } from './collectors/jscpd.js';
 import { knipCollector } from './collectors/knip.js';
 import { secretsCollector } from './collectors/secrets.js';
 import { semgrepCollector } from './collectors/semgrep.js';
-import { tscCollector } from './collectors/tsc.js';
+import { tscCollector, tscStrictCollector } from './collectors/tsc.js';
+import { licensesCollector } from './collectors/licenses.js';
+import { hadolintCollector, trivyCollector } from './collectors/docker.js';
+import { pipAuditCollector, pyrightCollector, ruffCollector } from './collectors/python.js';
+import { javaBuildCollector, osvCollector, pmdCollector } from './collectors/java.js';
+import { doctor } from './commands/doctor.js';
+import { lifecycleCollector } from './collectors/lifecycle.js';
+import { smokeCollector, smokeLogin } from './collectors/smoke.js';
+import { depcruiseCollector, dotnetArchitectureCollector } from './collectors/architecture.js';
+import { npmOutdatedCollector, nugetOutdatedCollector } from './collectors/outdated.js';
 import { explain } from './commands/explain.js';
 import { fix } from './commands/fix.js';
 import { hook } from './commands/hook.js';
@@ -29,18 +39,21 @@ import { rerenderReport } from './commands/report.js';
 import { canOpenBrowser, openInBrowser } from './commands/open.js';
 import { stats } from './commands/stats.js';
 
-const HELP = `farol — analisador de código (JS/TS + C#/.NET)
+const HELP = `farol — analisador de código (JS/TS, C#/.NET, Python, Java)
 
 Comandos:
   farol init                  prepara o projeto (config, analisadores .NET, .gitignore)
   farol analyze [caminho]     roda a análise completa e aplica o quality gate
       --since <ref>           gate só no código alterado desde <ref> (ex.: origin/main)
       --staged                modo pre-commit: só arquivos staged, rápido
-      --only node|dotnet      limita a uma stack
+      --only <stack>          limita a uma stack: node, dotnet, python, java
       --no-gate               nunca quebra (só reporta)
       --out <pasta>           pasta dos relatórios (padrão .farol)
       --open                  abre o relatório no navegador ao terminar
   farol baseline              aceita os problemas atuais; o gate passa a barrar só os novos
+  farol doctor                mostra quais ferramentas estão instaladas para este projeto
+  farol smoke [--url <url>]   abre as rotas do front num navegador: erro de console, tela branca, API 5xx
+  farol smoke --login         faz login uma vez e salva a sessão para os próximos smoke tests
   farol stats                 regras e arquivos que mais geram achados (para calibrar)
   farol fix                   aplica correções automáticas (eslint --fix, dotnet format)
   farol explain [--max 10]    explica os achados com IA (Anthropic ou API compatível com OpenAI)
@@ -48,14 +61,15 @@ Comandos:
   farol report                regera o report.html
   farol hook install|uninstall  liga/desliga a análise no pre-commit
 
-Coletores: eslint, tsc, knip, audit (JS/TS) · dotnet-build, nuget-audit (.NET)
-           jscpd, secrets, semgrep (opcional), coverage (ambos)`;
+Coletores: eslint, tsc, knip, audit, licenses (JS/TS) · dotnet-build, nuget-audit (.NET)
+           ruff, pyright, pip-audit (Python) · java-build, pmd, osv (Java)
+           jscpd, secrets, semgrep, coverage, hadolint, trivy (todos)`;
 
-interface AnalyzeOpts { out: string; only?: string; gate: boolean; since?: string; staged: boolean; ignoreBaseline?: boolean; open?: boolean }
+interface AnalyzeOpts { out: string; only?: string; gate: boolean; since?: string; staged: boolean; ignoreBaseline?: boolean; open?: boolean; onlyJobs?: string[]; sub?: string }
 
 async function analyze(root: string, opts: AnalyzeOpts): Promise<{ code: number; findings: Finding[] }> {
   const config = loadConfig(root);
-  const outDir = path.resolve(root, opts.out, opts.staged ? 'staged' : '');
+  const outDir = path.resolve(root, opts.out, opts.sub ?? (opts.staged ? 'staged' : ''));
   // histórico e explicações de IA ficam; o resto é regerado
   for (const f of ['raw', 'findings.json', 'farol.sarif', 'gl-code-quality.json', 'report.html']) rmSync(path.join(outDir, f), { recursive: true, force: true });
   mkdirSync(path.join(outDir, 'raw'), { recursive: true });
@@ -80,53 +94,63 @@ async function analyze(root: string, opts: AnalyzeOpts): Promise<{ code: number;
     }
   }
 
-  const label = stacks.map((s) => (s === 'node' ? `JS/TS: ${detectNodeFlavor(root).framework}` : '.NET'));
+  const label = stackLabel(root, stacks);
   if (!opts.staged) console.log(`🔦 Analisando ${root} [${label.join(' + ')}]${ctx.changed ? ` · código novo desde ${opts.since ?? 'base do MR'}` : ''}`);
   else console.log(`🔦 Farol pre-commit: ${ctx.files!.length} arquivo(s) staged`);
 
-  const jobs: Array<[string, () => Promise<CollectorResult>]> = [];
+  const jobs: Job[] = [];
   const want = (name: string, stack?: Stack) => (!stack || stacks.includes(stack)) && isEnabled(config, name);
   if (opts.staged) {
     // pre-commit precisa ser rápido: só o que roda por arquivo
-    if (want('eslint', 'node')) jobs.push(['eslint', () => eslintCollector(ctx)]);
-    if (want('secrets')) jobs.push(['secrets', () => secretsCollector(ctx)]);
-    if (config.collectors.semgrep === true) jobs.push(['semgrep', () => semgrepCollector(ctx, stacks)]);
+    if (want('eslint', 'node')) jobs.push({ name: 'eslint', run: () => eslintCollector(ctx) });
+    if (want('eslint-farol', 'node') && projectHasEslintConfig(root)) jobs.push({ name: 'eslint-farol', run: () => eslintCollector(ctx, 'extras') });
+    if (want('ruff', 'python')) jobs.push({ name: 'ruff', run: () => ruffCollector(ctx) });
+    if (want('secrets')) jobs.push({ name: 'secrets', run: () => secretsCollector(ctx) });
+    if (config.collectors.semgrep === true) jobs.push({ name: 'semgrep', run: () => semgrepCollector(ctx, stacks) });
   } else {
-    if (want('eslint', 'node')) jobs.push(['eslint', () => eslintCollector(ctx)]);
-    if (want('tsc', 'node')) jobs.push(['tsc', () => tscCollector(ctx)]);
-    if (want('knip', 'node')) jobs.push(['knip', () => knipCollector(ctx)]);
-    if (want('audit', 'node')) jobs.push(['audit', () => auditCollector(ctx)]);
+    if (want('eslint', 'node')) jobs.push({ name: 'eslint', run: () => eslintCollector(ctx) });
+    if (want('eslint-farol', 'node') && projectHasEslintConfig(root)) jobs.push({ name: 'eslint-farol', run: () => eslintCollector(ctx, 'extras') });
+    if (want('tsc', 'node')) jobs.push({ name: 'tsc', run: () => tscCollector(ctx) });
+    if (want('tsc', 'node') && config.strict.typescript) jobs.push({ name: 'tsc-strict', run: () => tscStrictCollector(ctx), after: 'tsc' });
+    if (want('knip', 'node')) jobs.push({ name: 'knip', run: () => knipCollector(ctx) });
+    if (want('audit', 'node')) jobs.push({ name: 'audit', run: () => auditCollector(ctx) });
+    if (want('licenses', 'node')) jobs.push({ name: 'licenses', run: () => licensesCollector(ctx) });
+    if (want('outdated', 'node')) jobs.push({ name: 'outdated', run: () => npmOutdatedCollector(ctx) });
+    if (want('architecture', 'node')) jobs.push({ name: 'architecture', run: () => depcruiseCollector(ctx) });
+    if (want('architecture', 'dotnet')) jobs.push({ name: 'architecture-net', run: () => dotnetArchitectureCollector(ctx) });
+    if (want('ruff', 'python')) jobs.push({ name: 'ruff', run: () => ruffCollector(ctx) });
+    if (want('pyright', 'python')) jobs.push({ name: 'pyright', run: () => pyrightCollector(ctx) });
+    if (want('pip-audit', 'python')) jobs.push({ name: 'pip-audit', run: () => pipAuditCollector(ctx) });
+    // Java: o build baixa as dependências que o PMD e o OSV não precisam, então rodam independentes
+    if (want('java-build', 'java')) jobs.push({ name: 'java-build', run: () => javaBuildCollector(ctx) });
+    if (want('pmd', 'java')) jobs.push({ name: 'pmd', run: () => pmdCollector(ctx) });
+    if (want('osv', 'java')) jobs.push({ name: 'osv', run: () => osvCollector(ctx) });
     // build primeiro: ele faz o restore que o "dotnet list package" precisa
-    if (want('dotnet-build', 'dotnet')) jobs.push(['dotnet-build', () => dotnetBuildCollector(ctx)]);
-    if (want('nuget-audit', 'dotnet')) jobs.push(['nuget-audit', () => dotnetVulnCollector(ctx)]);
-    if (want('jscpd')) jobs.push(['jscpd', () => jscpdCollector(ctx, stacks)]);
-    if (want('secrets')) jobs.push(['secrets', () => secretsCollector(ctx)]);
-    if (want('semgrep')) jobs.push(['semgrep', async () => {
+    if (want('dotnet-build', 'dotnet')) jobs.push({ name: 'dotnet-build', run: () => dotnetBuildCollector(ctx) });
+    if (want('nuget-audit', 'dotnet')) jobs.push({ name: 'nuget-audit', run: () => dotnetVulnCollector(ctx), after: 'dotnet-build' });
+    if (want('nuget-outdated', 'dotnet')) jobs.push({ name: 'nuget-outdated', run: () => nugetOutdatedCollector(ctx), after: 'dotnet-build' });
+    if (want('jscpd')) jobs.push({ name: 'jscpd', run: () => jscpdCollector(ctx, stacks) });
+    if (want('secrets')) jobs.push({ name: 'secrets', run: () => secretsCollector(ctx) });
+    if (want('semgrep')) jobs.push({ name: 'semgrep', run: async () => {
       const r = await semgrepCollector(ctx, stacks);
       // Semgrep é opcional: sem ele instalado, só avisa se foi ligado explicitamente
       if (config.collectors.semgrep !== true) r.warnings = r.warnings.filter((w) => !w.startsWith('Semgrep não instalado'));
       return r;
-    }]);
-    if (want('coverage')) jobs.push(['coverage', () => coverageCollector(ctx)]);
+    } });
+    if (want('coverage')) jobs.push({ name: 'coverage', run: () => coverageCollector(ctx) });
+    if (want('lifecycle')) jobs.push({ name: 'lifecycle', run: () => lifecycleCollector(ctx, stacks) });
+    if (opts.onlyJobs?.includes('smoke') || (config.smoke.inAnalyze && config.smoke.url)) jobs.push({ name: 'smoke', run: () => smokeCollector(ctx) });
+    const hasDocker = dockerfiles(root).length > 0;
+    if (want('hadolint') && hasDocker) jobs.push({ name: 'hadolint', run: () => hadolintCollector(ctx) });
+    if (want('trivy') && (hasDocker || config.docker.image)) jobs.push({ name: 'trivy', run: () => trivyCollector(ctx) });
   }
 
-  // Em sequência: as ferramentas já usam vários núcleos e rodar junto só disputa CPU/memória no CI.
-  const results: CollectorResult[] = [];
-  for (const [name, job] of jobs) {
-    const t0 = Date.now();
-    const showProgress = !opts.staged;
-    const tty = process.stdout.isTTY;
-    if (showProgress) process.stdout.write(`  · ${name}... `);
-    // em terminal interativo, mostra o tempo correndo para ficar claro que não travou
-    const ticker = showProgress && tty
-      ? setInterval(() => process.stdout.write(`\r  · ${name}... ${Math.round((Date.now() - t0) / 1000)}s `), 1000)
-      : null;
-    let r: CollectorResult;
-    try { r = await job(); } catch (err) { r = { tool: name, findings: [], warnings: [`erro interno: ${(err as Error).message}`] }; }
-    if (ticker) { clearInterval(ticker); process.stdout.write(`\r  · ${name}... `); }
-    if (showProgress) console.log(`${r.findings.length} achado(s) em ${((Date.now() - t0) / 1000).toFixed(1)}s    `);
-    results.push(r);
-  }
+  if (opts.onlyJobs) jobs.splice(0, jobs.length, ...jobs.filter((j) => opts.onlyJobs!.includes(j.name)));
+
+  // Em paralelo, com limite: as ferramentas já usam vários núcleos, então 2 por vez é o equilíbrio padrão
+  const limit = Math.max(1, Math.min(8, config.parallel ?? 2));
+  const results: CollectorResult[] = await runJobs(jobs, limit, opts.staged);
+
   // ---- precisão: ignores, duplicatas entre ferramentas, baseline/código novo ----
   const rules = loadIgnoreRules(root, (w) => notes.push(w));
   if (notes.length) results.push({ tool: 'farol', findings: [], warnings: notes });
@@ -169,6 +193,8 @@ async function main(): Promise<number> {
       max: { type: 'string', default: '10' },
       all: { type: 'boolean', default: false },
       open: { type: 'boolean', default: false },
+      login: { type: 'boolean', default: false },
+      url: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -180,7 +206,7 @@ async function main(): Promise<number> {
   switch (cmd) {
     case 'init': return init(rootOf(arg1));
     case 'analyze': {
-      if (values.only && !['node', 'front', 'dotnet'].includes(values.only)) { console.error('--only aceita node ou dotnet'); return 2; }
+      if (values.only && !['node', 'front', 'dotnet', 'python', 'java'].includes(values.only)) { console.error('--only aceita node, dotnet, python ou java'); return 2; }
       return (await analyze(rootOf(arg1), { out, only: values.only, gate: !values['no-gate'], since: values.since, staged: values.staged, open: values.open })).code;
     }
     case 'baseline': {
@@ -192,6 +218,16 @@ async function main(): Promise<number> {
       return 0;
     }
     case 'stats': return stats(rootOf(arg1), out);
+    case 'doctor': return doctor(rootOf(arg1));
+    case 'smoke': {
+      const root = rootOf(arg1);
+      if (values.url) process.env.FAROL_SMOKE_URL = values.url;
+      if (values.login) {
+        const config = loadConfig(root);
+        return smokeLogin({ root, outDir: path.resolve(root, out, 'smoke'), config });
+      }
+      return (await analyze(root, { out, gate: !values['no-gate'], staged: false, onlyJobs: ['smoke'], sub: 'smoke', open: values.open })).code;
+    }
     case 'fix': return fix(rootOf(arg1));
     case 'explain': return explain(rootOf(arg1), { out, max: Number(values.max) || 10, all: values.all!, open: values.open });
     case 'report':

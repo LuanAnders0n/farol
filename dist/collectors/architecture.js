@@ -1,0 +1,122 @@
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { findFiles } from '../detect.js';
+import { globToRegExp } from '../glob.js';
+import { FAROL_ROOT, makeFinding, parseJsonLoose, resolvePackageBin, runNodeBin, toRepoPath } from '../util.js';
+import { tsconfigTargets } from './tsc.js';
+const RULE_INFO = {
+    'no-circular': { severity: 'major', category: 'code-smell', text: 'Import circular' },
+    'not-to-dev-dep': { severity: 'major', category: 'bug', text: 'Código de produção importa uma devDependency (some no build de produção)' },
+};
+/** Primeira linha que importa `spec` (a violação do dependency-cruiser não traz linha). */
+function importLine(root, file, spec) {
+    if (!spec)
+        return 1;
+    try {
+        const lines = readFileSync(path.join(root, file), 'utf8').split(/\r?\n/);
+        const i = lines.findIndex((l) => l.includes(`'${spec}'`) || l.includes(`"${spec}"`) || l.includes(`\`${spec}\``));
+        return i >= 0 ? i + 1 : 1;
+    }
+    catch {
+        return 1;
+    }
+}
+function hasOwnCruiserConfig(root) {
+    const f = readdirSync(root).find((n) => /^\.dependency-cruiser\.(c?js|mjs|json)$/.test(n));
+    return f ? path.join(root, f) : null;
+}
+export async function depcruiseCollector(ctx) {
+    const result = { tool: 'architecture', findings: [], warnings: [] };
+    const bin = resolvePackageBin('dependency-cruiser', 'depcruise', FAROL_ROOT);
+    if (!bin) {
+        result.warnings.push('dependency-cruiser não encontrado.');
+        return result;
+    }
+    const src = ['src', 'app', 'lib'].filter((d) => existsSync(path.join(ctx.root, d)));
+    if (!src.length)
+        return result;
+    let config = hasOwnCruiserConfig(ctx.root);
+    if (!config) {
+        // regras padrão + as do farol.config.json (globs viram regex de caminho)
+        // o dependency-cruiser recusa regex "lenta": aqui os globs viram regex simples (prefixo de caminho)
+        const rx = (g) => {
+            const lead = g.startsWith('**/');
+            const body = g.replace(/^\*\*\//, '').replace(/\/\*\*$/, '/').replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*').replace(/\?/g, '.');
+            return lead ? `(^|/)${body}` : `^${body}`;
+        };
+        const forbidden = [
+            { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
+            { name: 'not-to-dev-dep', severity: 'error', from: { path: '^(src|app|lib)', pathNot: '(\\.(spec|test|stories)\\.[cm]?[jt]sx?$)|(/__tests__/)|(/test/)' }, to: { dependencyTypes: ['npm-dev'], pathNot: 'node_modules/@types/' } },
+            ...ctx.config.architecture.rules.map((r, i) => ({ name: `farol-rule-${i}`, comment: r.reason, severity: 'error', from: { path: rx(r.from) }, to: { path: rx(r.to) } })),
+        ];
+        config = path.join(ctx.outDir, 'raw', 'depcruise.config.cjs');
+        writeFileSync(config, `module.exports = ${JSON.stringify({
+            forbidden,
+            options: { tsPreCompilationDeps: true, doNotFollow: { path: 'node_modules' }, exclude: { path: ctx.config.ignore.map(rx).join('|') } },
+        }, null, 1)};`);
+    }
+    const ts = tsconfigTargets(ctx.root)[0];
+    const args = [...src, '--config', config, '--output-type', 'json', ...(ts ? ['--ts-config', path.relative(ctx.root, ts)] : [])];
+    const res = await runNodeBin(bin, args, ctx.root, 10 * 60_000);
+    const json = parseJsonLoose(res.stdout);
+    if (!json?.summary) {
+        result.warnings.push(`dependency-cruiser falhou (código ${res.code}): ${res.stderr.trim().split('\n').slice(-1)[0] ?? ''}`);
+        return result;
+    }
+    for (const v of json.summary.violations ?? []) {
+        const custom = /^farol-rule-(\d+)$/.exec(v.rule.name);
+        const userRule = custom ? ctx.config.architecture.rules[Number(custom[1])] : undefined;
+        const info = RULE_INFO[v.rule.name] ?? { severity: 'major', category: 'code-smell', text: 'Dependência proibida pela arquitetura' };
+        const message = v.type === 'cycle'
+            ? `${info.text}: ${[v.from, ...(v.cycle ?? []).map((c) => c.name)].join(' → ')}`
+            : `${userRule ? `${userRule.reason}` : info.text}: ${v.from} importa ${v.to}`;
+        result.findings.push(makeFinding({
+            tool: 'architecture', ruleId: `architecture/${userRule ? `layer-${custom[1]}` : v.rule.name}`, message,
+            severity: info.severity, category: info.category, file: v.from, line: importLine(ctx.root, v.from, v.unresolvedTo),
+            helpUri: 'https://github.com/sverweij/dependency-cruiser/blob/main/doc/rules-reference.md',
+        }, ctx.config.severityOverrides));
+    }
+    return result;
+}
+// ---------------- .NET: camadas pelas ProjectReference ----------------
+export const DEFAULT_DOTNET_LAYERS = [
+    { from: '*.{Domain,Core}', to: '*.{Infrastructure,Infra,Data,Persistence,Api,WebApi,Web}', reason: 'O domínio não pode depender de infraestrutura nem da API' },
+    { from: '*.Application', to: '*.{Api,WebApi,Web}', reason: 'A aplicação não pode depender da camada de API' },
+];
+export function readProjectReferences(root) {
+    const refs = [];
+    for (const proj of findFiles(root, (n) => /\.csproj$/i.test(n), 6)) {
+        const text = readFileSync(proj, 'utf8');
+        for (const m of text.matchAll(/<ProjectReference\s+Include="([^"]+)"/g)) {
+            const target = path.basename(m[1].replace(/\\/g, '/')).replace(/\.csproj$/i, '');
+            refs.push({ from: path.basename(proj).replace(/\.csproj$/i, ''), to: target, file: proj, line: text.slice(0, m.index).split('\n').length });
+        }
+    }
+    return refs;
+}
+export function dotnetLayerViolations(refs, rules) {
+    const out = [];
+    for (const r of refs) {
+        for (const rule of rules) {
+            if (globToRegExp(rule.from).test(r.from) && globToRegExp(rule.to).test(r.to))
+                out.push({ ...r, reason: rule.reason, kind: 'layer' });
+        }
+        // projeto de produção referenciando projeto de teste
+        if (/\.(Tests?|UnitTests|IntegrationTests|Specs)$/i.test(r.to) && !/\.(Tests?|UnitTests|IntegrationTests|Specs)$/i.test(r.from)) {
+            out.push({ ...r, reason: 'Projeto de produção não pode referenciar projeto de teste', kind: 'test-ref' });
+        }
+    }
+    return out;
+}
+export async function dotnetArchitectureCollector(ctx) {
+    const result = { tool: 'architecture', findings: [], warnings: [] };
+    const refs = readProjectReferences(ctx.root);
+    const rules = [...DEFAULT_DOTNET_LAYERS, ...ctx.config.architecture.dotnet];
+    for (const v of dotnetLayerViolations(refs, rules)) {
+        result.findings.push(makeFinding({
+            tool: 'architecture', ruleId: `architecture/dotnet-${v.kind}`, severity: 'major', category: 'code-smell',
+            message: `${v.reason}: ${v.from} referencia ${v.to}`, file: toRepoPath(ctx.root, v.file), line: v.line,
+        }, ctx.config.severityOverrides));
+    }
+    return result;
+}

@@ -19,10 +19,17 @@
     <PackageReference Include="Microsoft.VisualStudio.Threading.Analyzers" Version="17.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
     <!-- Boas práticas e armadilhas comuns do .NET (CancellationToken, comparação de strings...) -->
     <PackageReference Include="Meziantou.Analyzer" Version="2.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+    <!-- IDisposable não liberado: conexão, stream, HttpResponseMessage (vazamento de recurso) -->
+    <PackageReference Include="IDisposableAnalyzers" Version="4.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+    <!-- Erros comuns de async/await -->
+    <PackageReference Include="AsyncFixer" Version="1.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+    <!-- APIs proibidas pelo time (lista em BannedSymbols.txt) -->
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="3.*" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- Severidades das regras definidas pelo Farol (não mexe no seu .editorconfig) -->
     <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)farol.globalconfig" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)BannedSymbols.txt" />
   </ItemGroup>
 </Project>

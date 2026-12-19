@@ -11,6 +11,8 @@ interface JscpdReport {
 const FORMATS: Record<Stack, string[]> = {
   node: ['javascript', 'typescript', 'jsx', 'tsx'],
   dotnet: ['csharp'],
+  python: ['python'],
+  java: ['java'],
 };
 
 export async function jscpdCollector(ctx: Context, stacks: Stack[]): Promise<CollectorResult> {

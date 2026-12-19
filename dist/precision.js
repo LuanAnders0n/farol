@@ -143,7 +143,8 @@ export function markNew(findings, baseline, changed) {
             budget[f.fingerprint]--;
             isNew = false;
         }
-        if (isNew && changed && !(f.severity === 'blocker' && f.category === 'bug')) {
+        // problema em tempo de execução (smoke) não tem "linha alterada": sempre conta
+        if (isNew && changed && f.tool !== 'smoke' && !(f.severity === 'blocker' && f.category === 'bug')) {
             const lines = changed.get(f.file);
             if (!lines)
                 isNew = false;

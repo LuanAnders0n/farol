@@ -17,7 +17,7 @@ Build FAILED.
 test('extrai diagnósticos, deduplica multi-target e trata linhas sem arquivo', () => {
   const d = parseBuildOutput(SAMPLE);
   assert.equal(d.length, 6);
-  assert.deepEqual(d[0], { file: '/src/Api/Services/UserService.cs', line: 42, column: 17, endLine: undefined, level: 'warning', code: 'S2259', message: "'user' is null on at least one execution path." });
+  assert.deepEqual(d[0], { file: '/src/Api/Services/UserService.cs', line: 42, column: 17, endLine: undefined, level: 'warning', code: 'S2259', message: "'user' is null on at least one execution path.", project: '/src/Api/Api.csproj' });
   assert.equal(d[1].file, 'C:\\src\\Api\\Data\\Repo.cs');
   assert.equal(d[1].endLine, 10);
   assert.equal(d[3].code, 'NU1903');
@@ -31,4 +31,13 @@ test('classifica severidade e categoria', () => {
   assert.deepEqual(classifyDotnet('CA2100', 'warning'), { severity: 'critical', category: 'vulnerability' });
   assert.deepEqual(classifyDotnet('CS8602', 'warning'), { severity: 'major', category: 'bug' });
   assert.deepEqual(classifyDotnet('IDE0051', 'warning'), { severity: 'minor', category: 'code-smell' });
+});
+
+test('códigos com letras minúsculas e de analisadores novos', () => {
+  const d = parseBuildOutput(`/src/A.cs(3,5): warning AsyncFixer03: Avoid fire-and-forget async-void methods [/src/A.csproj]
+/src/A.cs(9,13): warning IDISP001: Dispose created [/src/A.csproj]
+/src/A.cs(12,9): warning RS0030: The symbol 'Task<TResult>.Result' is banned in this project: use await [/src/A.csproj]`);
+  assert.deepEqual(d.map((x) => x.code), ['AsyncFixer03', 'IDISP001', 'RS0030']);
+  assert.deepEqual(classifyDotnet('AsyncFixer03', 'warning'), { severity: 'critical', category: 'bug' });
+  assert.deepEqual(classifyDotnet('RS0030', 'warning'), { severity: 'major', category: 'bug' });
 });

@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { makeFinding, parseJsonLoose, run, toRepoPath } from '../util.js';
-const DEFAULT_CONFIGS = { node: ['p/javascript', 'p/typescript'], dotnet: ['p/csharp'] };
+const DEFAULT_CONFIGS = { node: ['p/javascript', 'p/typescript'], dotnet: ['p/csharp'], python: ['p/python'], java: ['p/java'] };
 const SEV = { ERROR: 'critical', WARNING: 'major', INFO: 'minor' };
 /** Pasta de regras próprias do time (YAML do Semgrep), se existir no repositório */
 export const LOCAL_RULES_DIR = 'farol-rules';

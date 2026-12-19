@@ -1,5 +1,7 @@
 import path from 'node:path';
-import { findDotnetTarget } from '../detect.js';
+import { readFileSync } from 'node:fs';
+import { findDotnetTarget, findFiles } from '../detect.js';
+import { strictFindings } from '../strict.js';
 import { makeFinding, parseJsonLoose, run, toRepoPath } from '../util.js';
 // ---------- classificação das regras Roslyn ----------
 /** Regras de segurança (CA de segurança + regras de vulnerabilidade/hotspot do SonarAnalyzer). */
@@ -11,9 +13,11 @@ const CRITICAL_BUGS = new Set([
     'CA2000', 'CA2013', 'CA2017', 'CA2011', 'CA2245', 'CA2246', 'CA2012', 'CA2021',
     // async: deadlock por .Result/.Wait() e async void (exceção derruba o processo)
     'VSTHRD002', 'VSTHRD100', 'VSTHRD101',
+    // recursos e async: vazamento de conexão/stream, async void, fire-and-forget
+    'IDISP001', 'IDISP003', 'IDISP004', 'AsyncFixer03', 'AsyncFixer04',
 ]);
 /** Outros bugs (confiabilidade), severidade major. */
-const BUG = /^(CS\d+|CA2\d{3}|VSTHRD(003|103|110|114)|MA00(40|42|79|80|99|100|134|147)|S(1206|1244|1751|1848|1862|1871|2201|2225|2234|2251|2328|2345|2346|2365|2372|2445|2688|2757|2761|2995|2996|2997|3005|3237|3244|3246|3247|3343|3363|3397|3415|3427|3433|3443|3449|3451|3453|3456|3464|3466|3598|3603|3610|3889|3903|3923|3926|3927|3981|3984|4158|4159|4210|4260|4277|4428|4583|4586|5856))$/;
+const BUG = /^(RS0030|IDISP\d{3}|AsyncFixer0[25]|CS\d+|CA2\d{3}|VSTHRD(003|103|110|114)|MA00(40|42|79|80|99|100|134|147)|S(1206|1244|1751|1848|1862|1871|2201|2225|2234|2251|2328|2345|2346|2365|2372|2445|2688|2757|2761|2995|2996|2997|3005|3237|3244|3246|3247|3343|3363|3397|3415|3427|3433|3443|3449|3451|3453|3456|3464|3466|3598|3603|3610|3889|3903|3923|3926|3927|3981|3984|4158|4159|4210|4260|4277|4428|4583|4586|5856))$/;
 export function classifyDotnet(code, level) {
     if (level === 'error')
         return { severity: 'blocker', category: code.startsWith('NU') ? 'dependency' : 'bug' };
@@ -31,7 +35,7 @@ export function classifyDotnet(code, level) {
 // Ex.: /src/Api/Foo.cs(12,5): warning CA1822: Member 'X' ... [/src/Api/Api.csproj]
 //      C:\src\Api\Foo.cs(12,5,12,20): error CS0103: The name 'y' does not exist ... [C:\src\Api\Api.csproj::TargetFramework=net8.0]
 //      /src/Api/Api.csproj : warning NU1903: Package 'X' 1.0.0 has a known high severity vulnerability
-const LINE_RE = /^\s*(?<file>.+?)(?:\((?<line>\d+)(?:,(?<col>\d+))?(?:,(?<endLine>\d+),\d+)?\))?\s*:\s*(?<level>warning|error|info)\s+(?<code>[A-Z]{1,6}\d{3,5})\s*:\s*(?<msg>.*?)(?:\s+\[(?<proj>[^\]]+)\])?\s*$/;
+const LINE_RE = /^\s*(?<file>.+?)(?:\((?<line>\d+)(?:,(?<col>\d+))?(?:,(?<endLine>\d+),\d+)?\))?\s*:\s*(?<level>warning|error|info)\s+(?<code>[A-Za-z]{1,12}\d{2,5})\s*:\s*(?<msg>.*?)(?:\s+\[(?<proj>[^\]]+)\])?\s*$/;
 export function parseBuildOutput(output) {
     const out = [];
     const seen = new Set();
@@ -47,6 +51,7 @@ export function parseBuildOutput(output) {
         const d = {
             file, line: Number(g.line ?? 1), column: g.col ? Number(g.col) : undefined,
             endLine: g.endLine ? Number(g.endLine) : undefined, level: g.level, code: g.code, message: g.msg.trim(),
+            project: g.proj ? g.proj.split('::')[0].trim() : undefined,
         };
         // projetos multi-target repetem o mesmo aviso por framework
         const key = `${d.file}|${d.line}|${d.column}|${d.code}|${d.message}`;
@@ -64,9 +69,45 @@ function docUrl(code) {
         return `https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/${code.toLowerCase()}`;
     if (/^S\d+$/.test(code))
         return `https://rules.sonarsource.com/csharp/RSPEC-${code.slice(1)}/`;
+    if (/^IDISP\d+$/.test(code))
+        return `https://github.com/DotNetAnalyzers/IDisposableAnalyzers/blob/master/documentation/${code}.md`;
+    if (/^AsyncFixer\d+$/.test(code))
+        return 'https://github.com/semihokur/AsyncFixer#readme';
+    if (code === 'RS0030')
+        return 'https://github.com/dotnet/roslyn/blob/main/src/RoslynAnalyzers/Microsoft.CodeAnalysis.BannedApiAnalyzers/BannedApiAnalyzers.Help.md';
+    if (/^VSTHRD\d+$/.test(code))
+        return `https://microsoft.github.io/vs-threading/analyzers/${code}.html`;
+    if (/^MA\d+$/.test(code))
+        return `https://github.com/meziantou/Meziantou.Analyzer/blob/main/docs/Rules/${code}.md`;
     if (/^RCS\d+$/.test(code))
         return `https://josefpihrt.github.io/docs/roslynator/analyzers/${code}`;
     return undefined;
+}
+// ---------- modo estrito: nullable reference types ----------
+/** Avisos de nullable (CS8600–CS8799) */
+const NULLABLE = /^CS8[67]\d\d$/;
+/** O projeto já liga nullable (no .csproj ou num Directory.Build.props acima dele)? */
+export function projectHasNullable(projFile, root) {
+    const on = (f) => { try {
+        return /<Nullable>\s*(enable|warnings)\s*<\/Nullable>/i.test(readFileSync(f, 'utf8'));
+    }
+    catch {
+        return false;
+    } };
+    if (on(projFile))
+        return true;
+    let dir = path.dirname(projFile);
+    const top = path.resolve(root);
+    while (true) {
+        if (on(path.join(dir, 'Directory.Build.props')))
+            return true;
+        if (path.resolve(dir) === top)
+            return false;
+        const parent = path.dirname(dir);
+        if (parent === dir)
+            return false;
+        dir = parent;
+    }
 }
 // ---------- coletor: build com analisadores ----------
 export async function dotnetBuildCollector(ctx) {
@@ -77,8 +118,13 @@ export async function dotnetBuildCollector(ctx) {
         result.failed = true;
         return result;
     }
+    // modo estrito: liga nullable durante a análise se algum projeto não liga (o projeto em si não muda)
+    const projects = findFiles(ctx.root, (n) => /\.csproj$/i.test(n), 6);
+    const withoutNullable = new Set(projects.filter((p) => !projectHasNullable(p, ctx.root)).map((p) => path.resolve(p)));
+    const strictOn = ctx.config.strict.dotnet && withoutNullable.size > 0;
     const args = [
         'build', target, '--no-incremental', '-nologo', '-v:q', '-clp:NoSummary',
+        ...(strictOn ? ['-p:Nullable=enable'] : []),
         // garante os analisadores ligados mesmo em projetos sem o Directory.Build.props do Farol
         '-p:EnableNETAnalyzers=true', '-p:RunAnalyzersDuringBuild=true', '-p:TreatWarningsAsErrors=false',
     ];
@@ -92,7 +138,13 @@ export async function dotnetBuildCollector(ctx) {
         return result;
     }
     const diags = parseBuildOutput(res.stdout + '\n' + res.stderr);
+    const strictDiags = [];
     for (const d of diags) {
+        // aviso de nullable num projeto que não liga nullable: só existe por causa do modo estrito
+        if (strictOn && NULLABLE.test(d.code) && d.project && withoutNullable.has(path.resolve(d.project))) {
+            strictDiags.push({ file: toRepoPath(ctx.root, d.file), line: d.line, column: d.column, code: d.code, message: d.message });
+            continue;
+        }
         // NU1901-NU1904 (pacote vulnerável) já são cobertos pelo coletor nuget-audit
         if (/^NU190[1-4]$/.test(d.code))
             continue;
@@ -100,6 +152,11 @@ export async function dotnetBuildCollector(ctx) {
             tool: 'dotnet-build', ruleId: d.code, message: d.message, ...classifyDotnet(d.code, d.level),
             file: toRepoPath(ctx.root, d.file), line: d.line, column: d.column, endLine: d.endLine, helpUri: docUrl(d.code),
         }, ctx.config.severityOverrides));
+    }
+    if (strictDiags.length) {
+        const { findings, total } = strictFindings(ctx, 'dotnet-build', 'nullable', 'nullable do C#', strictDiags, () => 'https://learn.microsoft.com/dotnet/csharp/nullable-references');
+        result.findings.push(...findings);
+        result.metrics = { ...result.metrics, nullableProblems: total };
     }
     if (res.code !== 0 && !diags.some((d) => d.level === 'error')) {
         result.failed = true;

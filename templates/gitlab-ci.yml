@@ -22,7 +22,8 @@ variables:
   # mantém o histórico (gráfico de evolução do report.html) entre pipelines da mesma branch
   cache:
     key: farol-$CI_COMMIT_REF_SLUG
-    paths: [.farol/history.jsonl]
+    # histórico + cache do ESLint/tsc/Ruff/PMD: da 2ª pipeline em diante só reanalisa o que mudou
+    paths: [.farol/history.jsonl, .farol/cache/]
     when: always
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -41,6 +42,29 @@ farol:node:
     # opcional: Semgrep (regras de segurança extras)
     # - apt-get update -qq && apt-get install -y -qq python3-pip > /dev/null && pip install -q --break-system-packages semgrep
 
+# ---------- Smoke test do front (abre as rotas num navegador) ----------
+# Requer "smoke" no farol.config.json, ex.: { "smoke": { "url": "http://localhost:4173", "start": "pnpm preview --port 4173" } }
+farol:smoke:
+  stage: test
+  image: node:22
+  before_script:
+    - corepack enable
+    - pnpm install --frozen-lockfile
+    - pnpm build
+    - npm install -g "$FAROL_PACKAGE"
+    - npx -y playwright@1 install --with-deps chromium
+  script:
+    - farol smoke
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths: [.farol/smoke/]
+    reports:
+      codequality: .farol/smoke/gl-code-quality.json
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
 # ---------- Back-end (.NET) ----------
 # Troque a tag da imagem pela versão do SDK que o projeto usa (8.0, 9.0, 10.0...).
 farol:dotnet:
@@ -51,6 +75,36 @@ farol:dotnet:
     - npm install -g "$FAROL_PACKAGE"
     # opcional: cobertura de testes (o Farol acha os coverage.cobertura.xml)
     # - dotnet test --collect "XPlat Code Coverage"
+
+# ---------- Python ----------
+farol:python:
+  extends: .farol
+  image: python:3.13
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq nodejs npm > /dev/null
+    - python -m venv .venv && . .venv/bin/activate
+    - pip install -q -r requirements.txt   # ou: pip install -q .
+    - pip install -q ruff pip-audit
+    - npm install -g "$FAROL_PACKAGE"
+    # opcional: cobertura (o Farol lê o formato Cobertura)
+    # - pip install -q pytest pytest-cov && pytest --cov --cov-report=xml:coverage.cobertura.xml
+
+# ---------- Java (Maven ou Gradle) ----------
+farol:java:
+  extends: .farol
+  image: maven:3-eclipse-temurin-21   # Gradle: gradle:jdk21
+  variables:
+    PMD_VERSION: "7.20.0"
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq nodejs npm unzip curl > /dev/null
+    - curl -sSLo /tmp/pmd.zip "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${PMD_VERSION}/pmd-dist-${PMD_VERSION}-bin.zip"
+    - unzip -q /tmp/pmd.zip -d /opt && export PATH="/opt/pmd-bin-${PMD_VERSION}/bin:$PATH"
+    - npm install -g "$FAROL_PACKAGE"
+
+# ---------- Opcional: Docker (Dockerfile e imagem) ----------
+# Em qualquer job acima, instale para analisar o Dockerfile:
+#   - curl -sSLo /usr/local/bin/hadolint https://github.com/hadolint/hadolint/releases/latest/download/hadolint-Linux-x86_64 && chmod +x /usr/local/bin/hadolint
+#   - curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
 
 # ---------- Opcional: enviar também para o SonarQube Community ----------
 # Rode depois do farol e passe o SARIF gerado:

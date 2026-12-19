@@ -13,11 +13,24 @@ export const DEFAULT_CONFIG: FarolConfig = {
     // saídas de build e cache de frameworks (milhares de arquivos gerados)
     '**/.next/**', '**/out/**', '**/.nuxt/**', '**/.output/**', '**/.svelte-kit/**', '**/.angular/**',
     '**/.turbo/**', '**/.vercel/**', '**/.cache/**', '**/storybook-static/**', '**/*.min.js',
+    // Python e Java
+    '**/.venv/**', '**/venv/**', '**/__pycache__/**', '**/.mypy_cache/**', '**/.ruff_cache/**', '**/.pytest_cache/**',
+    '**/target/**', '**/.gradle/**',
   ],
   collectors: {},
   severityOverrides: {},
   coverage: { minPercent: null, minNewCodePercent: null },
   semgrep: {},
+  licenses: {
+    deny: ['GPL-*', 'AGPL-*', 'SSPL-*', 'EUPL-*', 'CC-BY-NC-*', 'OSL-*', 'RPL-*'],
+    warn: ['LGPL-*', 'MPL-*', 'EPL-*', 'CDDL-*', 'CC-BY-SA-*'],
+    exceptions: {},
+  },
+  strict: { typescript: true, dotnet: true, severity: 'critical' },
+  architecture: { rules: [], dotnet: [] },
+  smoke: {},
+  java: {},
+  docker: {},
   ai: { provider: 'anthropic' },
 };
 
@@ -44,6 +57,12 @@ export function loadConfig(root: string): FarolConfig {
     severityOverrides: { ...DEFAULT_CONFIG.severityOverrides, ...user.severityOverrides },
     coverage: { ...DEFAULT_CONFIG.coverage, ...user.coverage },
     semgrep: { ...DEFAULT_CONFIG.semgrep, ...user.semgrep },
+    licenses: { ...DEFAULT_CONFIG.licenses, ...user.licenses },
+    docker: { ...DEFAULT_CONFIG.docker, ...user.docker },
+    java: { ...DEFAULT_CONFIG.java, ...user.java },
+    strict: { ...DEFAULT_CONFIG.strict, ...user.strict },
+    architecture: { ...DEFAULT_CONFIG.architecture, ...user.architecture },
+    smoke: { ...DEFAULT_CONFIG.smoke, ...user.smoke },
     ai: { ...DEFAULT_CONFIG.ai, ...user.ai },
   };
 }

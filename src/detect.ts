@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Stack } from './types.js';
 
-const SKIP = new Set(['node_modules', 'bin', 'obj', 'dist', 'build', '.git', '.farol', 'coverage', '.next', 'out', '.nuxt', '.angular', '.turbo']);
+const SKIP = new Set(['node_modules', 'bin', 'obj', 'dist', 'build', '.git', '.farol', 'coverage', '.next', 'out', '.nuxt', '.angular', '.turbo', 'target', 'venv', '__pycache__', 'site-packages']);
 
 /** Busca rasa (até 3 níveis) por arquivos que batem com o teste. */
 export function findFiles(root: string, test: (name: string) => boolean, maxDepth = 3): string[] {
@@ -24,7 +24,33 @@ export function detectStacks(root: string): Stack[] {
   const stacks: Stack[] = [];
   if (existsSync(path.join(root, 'package.json'))) stacks.push('node');
   if (findFiles(root, (n) => /\.(sln|slnx|csproj)$/i.test(n)).length) stacks.push('dotnet');
+  const has = (f: string) => existsSync(path.join(root, f));
+  if (['pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg', 'Pipfile', 'poetry.lock', 'uv.lock'].some(has)
+    || findFiles(root, (n) => n.endsWith('.py'), 2).length) stacks.push('python');
+  if (javaBuild(root)) stacks.push('java');
   return stacks;
+}
+
+/** Ferramenta de build Java do projeto (Maven ou Gradle), se houver. */
+export function javaBuild(root: string): 'maven' | 'gradle' | null {
+  const has = (f: string) => existsSync(path.join(root, f));
+  if (has('pom.xml')) return 'maven';
+  if (['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'].some(has)) return 'gradle';
+  return null;
+}
+
+export function dockerfiles(root: string): string[] {
+  return findFiles(root, (n) => /^Dockerfile(\..+)?$|\.dockerfile$/i.test(n), 3);
+}
+
+/** Rótulo legível das stacks: "JS/TS: React + Java (Maven)" */
+export function stackLabel(root: string, stacks: Stack[]): string[] {
+  return stacks.map((s) => {
+    if (s === 'node') return `JS/TS: ${detectNodeFlavor(root).framework}`;
+    if (s === 'dotnet') return '.NET';
+    if (s === 'python') return 'Python';
+    return `Java (${javaBuild(root) === 'maven' ? 'Maven' : 'Gradle'})`;
+  });
 }
 
 /** Identifica o framework pelo package.json, só para exibir e ajustar a config do ESLint. */

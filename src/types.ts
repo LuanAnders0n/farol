@@ -1,7 +1,7 @@
 export type Severity = 'blocker' | 'critical' | 'major' | 'minor' | 'info';
-export type Category = 'bug' | 'vulnerability' | 'code-smell' | 'duplication' | 'dependency' | 'coverage';
+export type Category = 'bug' | 'vulnerability' | 'code-smell' | 'duplication' | 'dependency' | 'coverage' | 'license';
 /** node = qualquer projeto JS/TS (React, Vite, Angular, NestJS, Express...) */
-export type Stack = 'node' | 'dotnet';
+export type Stack = 'node' | 'dotnet' | 'python' | 'java';
 
 export interface Finding {
   tool: string;
@@ -75,6 +75,59 @@ export interface FarolConfig {
   semgrep: {
     /** Configs do Semgrep. Padrão por stack: p/javascript, p/typescript, p/csharp */
     configs?: string[];
+  };
+  /** Quantos coletores rodam ao mesmo tempo (padrão: 2; 1 = em sequência) */
+  parallel?: number;
+  licenses: {
+    /** Licenças proibidas (glob, ex.: "GPL-*"). Reprovam o gate. */
+    deny: string[];
+    /** Licenças que só geram aviso (copyleft fraco) */
+    warn: string[];
+    /** Pacotes liberados mesmo com licença proibida: { "nome": "motivo" } */
+    exceptions: Record<string, string>;
+  };
+  /** Smoke test do front: abre as rotas num navegador e procura quebras */
+  smoke: {
+    /** Endereço base do app (ex.: http://localhost:5173) */
+    url?: string;
+    /** Comando para subir o app se ele não estiver no ar (ex.: "pnpm dev" ou "pnpm preview") */
+    start?: string;
+    /** Rotas extras (as do código e as encontradas navegando entram sozinhas) */
+    routes?: string[];
+    /** Valores para rotas dinâmicas: { "id": "1" } preenche /usuarios/[id] e /usuarios/:id */
+    params?: Record<string, string>;
+    /** Máximo de páginas visitadas (padrão 30) */
+    maxPages?: number;
+    /** Mensagens de console a ignorar (regex) */
+    ignoreConsole?: string[];
+    /** URLs de requisição cujas falhas ignorar (regex), ex.: analytics */
+    ignoreRequests?: string[];
+    /** Cabeçalhos extras; ${VAR} vira variável de ambiente (ex.: "Bearer ${FAROL_SMOKE_TOKEN}") */
+    headers?: Record<string, string>;
+    /** Rodar também dentro do "farol analyze" (padrão: só no "farol smoke") */
+    inAnalyze?: boolean;
+  };
+  /** Regras de arquitetura: quem não pode depender de quem */
+  architecture: {
+    /** JS/TS, por caminho (glob): { "from": "src/components/**", "to": "src/api/**", "reason": "..." } */
+    rules: Array<{ from: string; to: string; reason: string }>;
+    /** .NET, por nome de projeto (glob): { "from": "*.Domain", "to": "*.Infrastructure", "reason": "..." } */
+    dotnet: Array<{ from: string; to: string; reason: string }>;
+  };
+  /** Modo estrito no código novo: problemas que o modo estrito acusaria barram só nas linhas alteradas */
+  strict: {
+    typescript: boolean;
+    dotnet: boolean;
+    /** Severidade dos achados estritos nas linhas novas (padrão: critical, ou seja, barra) */
+    severity: Severity;
+  };
+  java: {
+    /** Ruleset do PMD (padrão: rulesets/java/quickstart.xml) */
+    pmdRuleset?: string;
+  };
+  docker: {
+    /** Imagem para o Trivy varrer (ex.: "minha-api:latest"). Sem isso, só o Dockerfile é analisado. */
+    image?: string;
   };
   /** Abre o report.html no navegador ao fim do analyze (fora do CI) */
   openReport?: boolean;

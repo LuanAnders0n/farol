@@ -1,0 +1,10 @@
+# APIs proibidas no código (analisador RS0030). Formato: <id da documentação>;<mensagem>
+# Remova uma linha se o time decidir liberar a API.
+M:System.Threading.Tasks.Task.Wait;Bloqueia a thread e pode causar deadlock: use await
+P:System.Threading.Tasks.Task`1.Result;Bloqueia a thread e pode causar deadlock: use await
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[]);Bloqueia a thread: use await Task.WhenAll
+M:System.Threading.Thread.Sleep(System.Int32);Bloqueia a thread: use await Task.Delay
+M:System.Threading.Thread.Sleep(System.TimeSpan);Bloqueia a thread: use await Task.Delay
+M:System.Net.Http.HttpClient.#ctor;new HttpClient() esgota as conexões (socket exhaustion): use IHttpClientFactory
+P:System.DateTime.Now;Depende do fuso do servidor: use DateTime.UtcNow ou TimeProvider
+M:System.GC.Collect;Forçar o GC prejudica a performance
