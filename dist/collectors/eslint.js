@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { detectNodeFlavor } from '../detect.js';
 import { classifyEslint } from '../impact.js';
+import { chooseTypescript } from '../typescript-version.js';
 import { FAROL_ROOT, cacheDir, makeFinding, readJson, resolvePackageBin, runNodeBin, toRepoPath } from '../util.js';
 /** Versão do ESLint a partir do package.json ao lado do binário. */
 function eslintVersion(bin) {
@@ -46,8 +47,14 @@ export async function eslintCollector(ctx, mode = 'main') {
     const args = [...targets, '--format', 'json-with-metadata', '--output-file', outFile, '--no-error-on-unmatched-pattern'];
     if (!useProject)
         args.push('--config', path.join(FAROL_ROOT, 'configs', extras ? 'eslint.extras.config.js' : 'eslint.config.js'));
-    // velocidade: só reanalisa arquivos que mudaram (cache por conteúdo, funciona também no CI com cache restaurado)
-    args.push('--cache', '--cache-strategy', 'content', '--cache-location', path.join(cacheDir(ctx.root), `eslint-${extras ? 'extras' : useProject ? 'project' : 'farol'}.cache`));
+    // TypeScript que o typescript-eslint vai usar (só na config do Farol: com config própria, o projeto decide)
+    const ts = useProject ? null : chooseTypescript(ctx.root);
+    if (ts?.note && !extras)
+        result.warnings.push(ts.note);
+    // velocidade: só reanalisa arquivos que mudaram (cache por conteúdo, funciona também no CI com cache restaurado).
+    // A versão do TypeScript entra no nome: trocar de versão muda o resultado das regras de tipo.
+    const cacheName = `eslint-${extras ? 'extras' : useProject ? 'project' : `farol-ts${ts?.version ?? ''}`}.cache`;
+    args.push('--cache', '--cache-strategy', 'content', '--cache-location', path.join(cacheDir(ctx.root), cacheName));
     // ESLint 9.34+ analisa em várias threads
     const ver = eslintVersion(bin);
     if (ver && (ver[0] > 9 || (ver[0] === 9 && ver[1] >= 34)))
@@ -57,7 +64,9 @@ export async function eslintCollector(ctx, mode = 'main') {
     const flavor = detectNodeFlavor(ctx.root);
     process.env.FAROL_RUNTIME = flavor.runtime;
     process.env.FAROL_FRAMEWORK = flavor.framework;
-    const res = await runNodeBin(bin, args, ctx.root);
+    const res = await runNodeBin(bin, args, ctx.root, undefined, ts?.dir
+        ? { nodeArgs: ['--require', path.join(FAROL_ROOT, 'configs', 'use-project-typescript.cjs')], env: { FAROL_TS_DIR: ts.dir } }
+        : {});
     // exit 1 = achou problemas (normal); 2 = ESLint quebrou
     if (res.code === 2 || !existsSync(outFile)) {
         result.failed = !extras;

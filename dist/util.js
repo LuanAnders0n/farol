@@ -48,8 +48,8 @@ export function resolvePackageBin(pkg, binName, from) {
     }
 }
 /** Roda um binário Node com o mesmo executável do Farol (funciona igual em Linux, Mac e Windows). */
-export function runNodeBin(binPath, args, cwd, timeoutMs) {
-    return run(process.execPath, [binPath, ...args], { cwd, timeoutMs });
+export function runNodeBin(binPath, args, cwd, timeoutMs, extra = {}) {
+    return run(process.execPath, [...(extra.nodeArgs ?? []), binPath, ...args], { cwd, timeoutMs, env: extra.env });
 }
 export function toRepoPath(root, file) {
     const abs = path.isAbsolute(file) ? file : path.resolve(root, file);

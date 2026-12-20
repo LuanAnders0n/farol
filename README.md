@@ -43,7 +43,7 @@ Para abrir sempre, coloque `"openReport": true` no `farol.config.json` (nunca ab
 | JS/TS | `eslint` (+ typescript-eslint, sonarjs, react-hooks, react, angular-eslint) | Bugs, promises soltas, hooks errados, XSS, eval |
 | JS/TS | `tsc` | Erros de tipo (o que quebraria o build) |
 | JS/TS | `knip` | Arquivos, exports e dependências sem uso; imports quebrados |
-| JS/TS | `audit` | Dependências vulneráveis (npm, pnpm e yarn 1 ou 2+) |
+| JS/TS | `audit` | Dependências vulneráveis (npm, pnpm e yarn 1 ou 2+). Falha só em dependência de desenvolvimento/build desce de nível |
 | .NET | `dotnet-build` (analisadores .NET, SonarAnalyzer, Roslynator, Threading, Meziantou) | Null reference, deadlock async, IDisposable, SQL injection |
 | .NET | `nuget-audit` | Pacotes NuGet vulneráveis |
 | .NET | `nuget-outdated` | Pacotes NuGet deprecados e muito desatualizados |
@@ -128,6 +128,12 @@ O projeto **farol-playground** tem um cenário de cada verificação (com `npm r
 - **App com login:** rode `farol smoke --login` uma vez; a sessão fica em `.farol/smoke-auth.json`, fora do git. No CI, use `headers` com um token de teste numa variável protegida.
 - **Junto da análise:** `"inAnalyze": true` roda o smoke também dentro do `farol analyze`.
 - **No CI:** use o job `farol:smoke` do template, que faz o build e serve com `pnpm preview`.
+
+## Precisão: o que o Farol faz para não gerar falso positivo
+
+- **Versão do TypeScript.** As regras de tipo do ESLint usam o TypeScript **do projeto**, não o do Farol. Uma versão diferente não conhece as libs do projeto (ex.: `es2025`) nem os mesmos padrões de config, todo tipo vira "não resolvido" e as regras acusam código correto. Se o projeto está no TypeScript 7, que ainda não tem a API que o typescript-eslint usa, o Farol usa o TS 6.0 que vem com ele: é a versão "ponte" do 7, com os mesmos padrões. O relatório avisa qual versão foi usada, e também quando o `package.json` pede TypeScript mas ele não está instalado. Por isso rode `npm ci` (ou `pnpm install`) antes do Farol.
+- **Dependência de produção × desenvolvimento.** A auditoria roda duas vezes, completa e só produção (`--omit=dev`, `--prod`, `--groups dependencies`). Falha que só existe em dependência de dev/build (vite, jest, eslint...) não vai para o usuário: bloqueante vira major, o resto vira minor, e o achado diz "só desenvolvimento/build". Pacote malicioso continua grave, porque roda na instalação.
+- **Arquivo de configuração não é código morto.** Arquivos lidos por ferramentas pelo nome (`*.config.*`, `.*rc`, `*.setup.*`, `setupTests`, `setupProxy`, service worker...) e arquivos citados no `package.json` não aparecem como "arquivo não usado".
 
 ## Severidade: bug provável × padrão frágil
 

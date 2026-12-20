@@ -32,7 +32,8 @@ rate('critical', 'bug', 'TypeError em tempo de execução', [
     'no-unsafe-optional-chaining', 'sonarjs/updated-const-var', 'sonarjs/null-dereference', 'sonarjs/no-literal-call',
 ]);
 rate('critical', 'bug', 'regex inválida lança SyntaxError ao executar', ['no-invalid-regexp', 'sonarjs/no-invalid-regexp']);
-rate('critical', 'bug', 'o React lança erro ao renderizar', ['react/void-dom-elements-no-children', 'react-hooks/set-state-in-render']);
+rate('critical', 'bug', 'o React lança erro ao renderizar', ['react/void-dom-elements-no-children']);
+rate('critical', 'bug', 'setState no corpo do componente: loop de render ("Too many re-renders")', ['react-hooks/set-state-in-render', 'sonarjs/no-hook-setter-in-body']);
 rate('critical', 'bug', 'estado mutado direto: a tela não atualiza e o valor se perde', ['react/no-direct-mutation-state']);
 rate('critical', 'bug', 'hook fora de componente quebra sempre', ['react-hooks/rules-of-hooks']);
 rate('critical', 'bug', 'promise sem tratamento: erro some e a operação fica pela metade', [
@@ -86,6 +87,10 @@ rate('minor', 'code-smell', 'risco baixo na prática', [
     '@typescript-eslint/no-unnecessary-condition', '@typescript-eslint/prefer-promise-reject-errors',
     '@typescript-eslint/use-unknown-in-catch-callback-variable', '@angular-eslint/no-input-rename',
     'sonarjs/no-globals-shadowing', 'sonarjs/no-parameter-reassignment', 'sonarjs/bitwise-operators', 'sonarjs/no-delete-var',
+]);
+rate('minor', 'code-smell', 'tipo any se espalhando: perde a checagem de tipo, mas não quebra sozinho. A causa é o no-explicit-any', [
+    '@typescript-eslint/no-unsafe-assignment', '@typescript-eslint/no-unsafe-member-access', '@typescript-eslint/no-unsafe-call',
+    '@typescript-eslint/no-unsafe-argument', '@typescript-eslint/no-unsafe-return',
 ]);
 rate('minor', 'vulnerability', 'ponto de atenção de segurança, depende do uso', ['sonarjs/no-os-command-from-path']);
 // ---------- info: estilo ----------

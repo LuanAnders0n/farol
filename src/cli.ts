@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { isEnabled, loadConfig } from './config.js';
@@ -224,7 +224,15 @@ async function main(): Promise<number> {
   });
   const [cmd, arg1, arg2] = positionals;
   if (values.help || !cmd) { console.log(HELP); return 0; }
-  const rootOf = (p?: string) => path.resolve(p ?? '.');
+  const rootOf = (p?: string) => {
+    const dir = path.resolve(p ?? '.');
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+      const hint = p === 'open' && cmd === 'smoke' ? ' Para abrir o relatório do smoke, use: farol open smoke' : '';
+      console.error(`Pasta não encontrada: ${dir}.${hint}`);
+      process.exit(2);
+    }
+    return dir;
+  };
   const out = values.out!;
 
   switch (cmd) {

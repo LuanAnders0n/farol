@@ -4,6 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Linter } from 'eslint';
+import { builtinRules } from 'eslint/use-at-your-own-risk';
+import { createRequire } from 'node:module';
 import farol from '../configs/eslint-plugin-farol.js';
 import { classifyEslint, RULE_IMPACT } from '../dist/impact.js';
 import { eslintCollector } from '../dist/collectors/eslint.js';
@@ -100,4 +102,32 @@ test('coletor: ambientes por arquivo deixam só o no-undef real, e ele sai crít
 
   const parse = res.findings.find((f) => f.ruleId === 'farol/json-parse-in-try');
   assert.equal(parse?.severity, 'critical');
+});
+
+const require = createRequire(import.meta.url);
+const rulesOf = (name) => { const m = require(name); return (m.default ?? m).rules; };
+
+test('régua: toda regra da tabela existe no plugin instalado (pega nome errado ou regra removida numa atualização)', () => {
+  const plugins = {
+    '@typescript-eslint/': rulesOf('@typescript-eslint/eslint-plugin'),
+    '@angular-eslint/': rulesOf('@angular-eslint/eslint-plugin'),
+    'sonarjs/': rulesOf('eslint-plugin-sonarjs'),
+    'react-hooks/': rulesOf('eslint-plugin-react-hooks'),
+    'react/': rulesOf('eslint-plugin-react'),
+    'jsx-a11y/': rulesOf('eslint-plugin-jsx-a11y'),
+    'farol/': farol.rules,
+  };
+  const missing = Object.keys(RULE_IMPACT).filter((id) => {
+    const prefix = Object.keys(plugins).find((p) => id.startsWith(p));
+    return prefix ? !(id.slice(prefix.length) in plugins[prefix]) : !builtinRules.has(id);
+  });
+  assert.deepEqual(missing, []);
+});
+
+test('régua: setState no corpo é crítico pelas duas regras; any espalhado é minor', () => {
+  assert.equal(sev('react-hooks/set-state-in-render'), 'critical');
+  assert.equal(sev('sonarjs/no-hook-setter-in-body', '', 'problem'), 'critical');
+  for (const r of ['assignment', 'member-access', 'call', 'argument', 'return']) {
+    assert.equal(sev(`@typescript-eslint/no-unsafe-${r}`, '', 'problem'), 'minor', r);
+  }
 });

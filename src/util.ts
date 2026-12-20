@@ -53,8 +53,8 @@ export function resolvePackageBin(pkg: string, binName: string, from: string): s
 }
 
 /** Roda um binário Node com o mesmo executável do Farol (funciona igual em Linux, Mac e Windows). */
-export function runNodeBin(binPath: string, args: string[], cwd: string, timeoutMs?: number) {
-  return run(process.execPath, [binPath, ...args], { cwd, timeoutMs });
+export function runNodeBin(binPath: string, args: string[], cwd: string, timeoutMs?: number, extra: { nodeArgs?: string[]; env?: NodeJS.ProcessEnv } = {}) {
+  return run(process.execPath, [...(extra.nodeArgs ?? []), binPath, ...args], { cwd, timeoutMs, env: extra.env });
 }
 
 export function toRepoPath(root: string, file: string): string {

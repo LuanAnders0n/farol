@@ -45,39 +45,62 @@ export async function yarnMajor(root: string): Promise<number | null> {
   return Number(/^(\d+)/.exec(v.stdout.trim())?.[1] ?? NaN) || null;
 }
 
+type Pm = 'npm' | 'pnpm' | 'yarn';
+
+/** Roda a auditoria; prodOnly = só dependências de produção (o que vai para o usuário). */
+async function runAudit(root: string, pm: Pm, yarnVer: number | null, prodOnly: boolean): Promise<Advisory[] | string> {
+  if (pm === 'yarn') {
+    const args = yarnVer === 1
+      ? ['audit', '--json', ...(prodOnly ? ['--groups', 'dependencies', 'optionalDependencies'] : [])]
+      : ['npm', 'audit', '--all', '--recursive', '--json', ...(prodOnly ? ['--environment', 'production'] : [])];
+    const res = await run('yarn', args, { cwd: root, timeoutMs: 5 * 60_000 });
+    return parseYarnAudit(res.stdout) ?? `yarn ${args.join(' ')} falhou (código ${res.code}): ${(res.stderr || res.stdout).trim().split('\n').slice(0, 3).join(' | ')}`;
+  }
+  const args = ['audit', '--json', ...(prodOnly ? [pm === 'pnpm' ? '--prod' : '--omit=dev'] : [])];
+  const res = await run(pm, args, { cwd: root, timeoutMs: 5 * 60_000 });
+  if (res.notFound) return `${pm} não está instalado.`;
+  const json = parseJsonLoose<NpmReport & PnpmReport & { error?: unknown }>(res.stdout);
+  if (!json || json.error) return `${pm} ${args.join(' ')} falhou (código ${res.code}): ${(res.stderr || res.stdout).trim().split('\n').slice(0, 3).join(' | ')}`;
+  const out: Advisory[] = [];
+  for (const a of Object.values(json.advisories ?? {})) out.push({ module: a.module_name, severity: a.severity, title: a.title, range: a.vulnerable_versions, url: a.url });
+  for (const v of Object.values(json.vulnerabilities ?? {})) {
+    // só o pacote onde a falha nasce (via com objeto), não toda a cadeia de quem depende dele
+    for (const d of v.via) if (typeof d === 'object') out.push({ module: v.name, severity: v.severity, title: d.title ?? 'vulnerabilidade', range: v.range, url: d.url });
+  }
+  return out;
+}
+
+const MALWARE = /malware|malicious|embedded malicious|backdoor/i;
+
+/**
+ * Falha que só existe em dependência de desenvolvimento/build (vite, jest, eslint...) não vai para o usuário:
+ * o risco é na máquina de quem desenvolve ou no CI. Desce de nível e não barra o gate.
+ * Pacote malicioso continua grave: ele roda na instalação, em qualquer ambiente.
+ */
+export function devOnlySeverity(sev: Severity, titles: string[]): Severity {
+  if (titles.some((t) => MALWARE.test(t))) return sev;
+  return sev === 'blocker' ? 'major' : sev === 'info' ? 'info' : 'minor';
+}
+
 export async function auditCollector(ctx: Context): Promise<CollectorResult> {
   const result: CollectorResult = { tool: 'audit', findings: [], warnings: [] };
   const has = (f: string) => existsSync(path.join(ctx.root, f));
-  const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('package-lock.json') ? 'npm' : has('yarn.lock') ? 'yarn' : null;
+  const pm: Pm | null = has('pnpm-lock.yaml') ? 'pnpm' : has('package-lock.json') ? 'npm' : has('yarn.lock') ? 'yarn' : null;
   if (!pm) { result.warnings.push('Sem package-lock.json, pnpm-lock.yaml nem yarn.lock: auditoria de dependências pulada.'); return result; }
   const lockfile = pm === 'pnpm' ? 'pnpm-lock.yaml' : pm === 'yarn' ? 'yarn.lock' : 'package-lock.json';
 
-  let advisories: Advisory[] = [];
+  let yarnVer: number | null = null;
   if (pm === 'yarn') {
-    const major = await yarnMajor(ctx.root);
-    if (!major) { result.warnings.push('yarn não está instalado (ou não responde): auditoria de dependências pulada. Com Node 16.10+: corepack enable.'); return result; }
-    const args = major === 1 ? ['audit', '--json'] : ['npm', 'audit', '--all', '--recursive', '--json'];
-    const res = await run('yarn', args, { cwd: ctx.root, timeoutMs: 5 * 60_000 });
-    const parsed = parseYarnAudit(res.stdout);
-    if (!parsed) {
-      result.warnings.push(`yarn ${args.join(' ')} falhou (código ${res.code}): ${(res.stderr || res.stdout).trim().split('\n').slice(0, 3).join(' | ')}`);
-      return result;
-    }
-    advisories = parsed;
-  } else {
-    const res = await run(pm, ['audit', '--json'], { cwd: ctx.root, timeoutMs: 5 * 60_000 });
-    if (res.notFound) { result.warnings.push(`${pm} não está instalado.`); return result; }
-    const json = parseJsonLoose<NpmReport & PnpmReport & { error?: unknown }>(res.stdout);
-    if (!json || json.error) {
-      result.warnings.push(`${pm} audit falhou (código ${res.code}): ${(res.stderr || res.stdout).trim().split('\n').slice(0, 3).join(' | ')}`);
-      return result;
-    }
-    for (const a of Object.values(json.advisories ?? {})) advisories.push({ module: a.module_name, severity: a.severity, title: a.title, range: a.vulnerable_versions, url: a.url });
-    for (const v of Object.values(json.vulnerabilities ?? {})) {
-      // só o pacote onde a falha nasce (via com objeto), não toda a cadeia de quem depende dele
-      for (const d of v.via) if (typeof d === 'object') advisories.push({ module: v.name, severity: v.severity, title: d.title ?? 'vulnerabilidade', range: v.range, url: d.url });
-    }
+    yarnVer = await yarnMajor(ctx.root);
+    if (!yarnVer) { result.warnings.push('yarn não está instalado (ou não responde): auditoria de dependências pulada. Com Node 16.10+: corepack enable.'); return result; }
   }
+  // as duas em paralelo: tudo, e só produção
+  const [all, prod] = await Promise.all([runAudit(ctx.root, pm, yarnVer, false), runAudit(ctx.root, pm, yarnVer, true)]);
+  if (typeof all === 'string') { result.warnings.push(all); return result; }
+  const advisories = all;
+  let prodModules: Set<string> | null = null;
+  if (typeof prod === 'string') result.warnings.push(`Não deu para separar dependências de produção e de desenvolvimento (${prod}). Todas as falhas mantêm a severidade cheia.`);
+  else prodModules = new Set(prod.map((a) => a.module));
   const RANK = ['info', 'low', 'moderate', 'high', 'critical'];
   // agrupa por pacote: um achado por dependência, com as falhas listadas nos detalhes
   const byPkg = new Map<string, { severity: string; range: Set<string>; items: Map<string, string | undefined> }>();
@@ -89,15 +112,24 @@ export async function auditCollector(ctx: Context): Promise<CollectorResult> {
     byPkg.set(pkg, e);
   };
   for (const a of advisories) collect(a.module, a.severity, a.title, a.range, a.url);
+  let devCount = 0;
   for (const [pkg, e] of byPkg) {
     const n = e.items.size;
     const [first] = e.items.keys();
+    const full = MAP[e.severity] ?? 'major';
+    const devOnly = prodModules !== null && !prodModules.has(pkg);
+    const severity = devOnly ? devOnlySeverity(full, [...e.items.keys()]) : full;
+    if (devOnly) devCount++;
     result.findings.push(makeFinding({
-      tool: 'audit', ruleId: `audit/${pkg}`, severity: MAP[e.severity] ?? 'major', category: 'dependency',
-      message: `Dependência vulnerável ${pkg} (${[...e.range].join(' | ')}): ${n === 1 ? first : `${n} falhas, ex.: ${first}`}`,
+      tool: 'audit', ruleId: `audit/${pkg}`, severity, category: 'dependency',
+      message: `Dependência vulnerável ${pkg} (${[...e.range].join(' | ')})${devOnly ? ' [só desenvolvimento/build]' : ''}: ${n === 1 ? first : `${n} falhas, ex.: ${first}`}`,
+      why: devOnly
+        ? (severity === full ? 'pacote malicioso: roda na instalação, em qualquer ambiente' : `só em dependência de desenvolvimento/build: não vai para produção (seria ${full})`)
+        : prodModules ? 'vai para produção junto com a aplicação' : undefined,
       details: [...e.items].map(([t, u]) => (u ? `${t} — ${u}` : t)),
       file: lockfile, line: 1, helpUri: [...e.items.values()].find(Boolean),
     }, ctx.config.severityOverrides));
   }
+  result.metrics = { vulnerable: byPkg.size, devOnly: devCount };
   return result;
 }
