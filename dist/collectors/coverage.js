@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { findFiles } from '../detect.js';
-import { makeFinding, toRepoPath } from '../util.js';
+import { matchesAny } from '../glob.js';
+import { makeFinding, run, toRepoPath } from '../util.js';
 function merge(map, file, line, hits) {
     let lines = map.get(file);
     if (!lines) {
@@ -63,6 +64,28 @@ function ranges(lines) {
     }
     return out.join(', ');
 }
+const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?$)|(\/__tests__\/)|(^|\/)(test_[^/]+|[^/]+_test)\.py$|(Tests?|IT)\.(java|kt)$|(^|\/)[^/]*\.(Tests?|UnitTests|IntegrationTests|Specs)\/.*\.cs$|(Tests?|Spec)\.cs$|\.cy\.[jt]sx?$|\/e2e\/.*\.[jt]sx?$/;
+const SOURCE_FILE = /\.(c|m)?(j|t)sx?$|\.(vue|svelte|cs|py|java|kt)$/;
+const NOT_SOURCE = /(\.d\.ts$)|(\.config\.[cm]?[jt]s$)|(\.stories\.[jt]sx?$)|(^|\/)(Migrations|migrations)\/|\.Designer\.cs$|(^|\/)(obj|bin)\//;
+/** Conta arquivos de teste e de código (git ls-files: respeita o .gitignore e é rápido). */
+export async function testCensus(ctx) {
+    const r = await run('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: ctx.root, timeoutMs: 60_000 });
+    const files = r.code === 0
+        ? r.stdout.split(/\r?\n/).filter(Boolean)
+        : findFiles(ctx.root, (n) => SOURCE_FILE.test(n), 8).map((f) => toRepoPath(ctx.root, f));
+    let tests = 0, source = 0;
+    for (const f of files) {
+        if (!SOURCE_FILE.test(f) || matchesAny(f, ctx.config.ignore))
+            continue;
+        if (TEST_FILE.test(f))
+            tests++;
+        else if (!NOT_SOURCE.test(f))
+            source++;
+    }
+    const anchor = ['package.json', 'pyproject.toml', 'pom.xml', 'build.gradle'].find((f) => existsSync(path.join(ctx.root, f)))
+        ?? files.find((f) => /\.(sln|slnx|csproj)$/i.test(f)) ?? 'package.json';
+    return { tests, source, anchor };
+}
 /** Lê relatórios de cobertura já gerados pelos testes (não roda os testes). */
 export async function coverageCollector(ctx) {
     const result = { tool: 'coverage', findings: [], warnings: [] };
@@ -75,6 +98,28 @@ export async function coverageCollector(ctx) {
         if (cfg.minPercent != null || cfg.minNewCodePercent != null) {
             result.warnings.push('Nenhum relatório de cobertura encontrado. Rode os testes com cobertura antes (ex.: vitest --coverage, dotnet test --collect "XPlat Code Coverage").');
             result.failed = true;
+        }
+        // sem relatório, ninguém sabe quanto do código é testado: isso também é um achado
+        const census = await testCensus(ctx);
+        if (census.source > 0) {
+            const { tests, source, anchor } = census;
+            const ratio = tests / source;
+            const msg = tests === 0
+                ? `Cobertura não é medida e o projeto não tem testes automatizados (${source} arquivos de código).`
+                : `Cobertura não é medida: ${tests} arquivo(s) de teste para ${source} arquivos de código (${(ratio * 100).toFixed(1).replace('.', ',')}%), e nenhum relatório de cobertura.`;
+            result.findings.push(makeFinding({
+                tool: 'coverage', ruleId: 'coverage/not-measured', severity: 'major', category: 'coverage', message: msg,
+                file: anchor, line: 1,
+                details: [
+                    'Sem medir, não dá para saber o que uma mudança pode quebrar sem ninguém perceber.',
+                    'JS/TS (Vitest): npm i -D @vitest/coverage-v8 e rode "vitest run --coverage --coverage.reporter=lcov" antes do farol analyze.',
+                    'JS/TS (Jest): "jest --coverage" gera coverage/lcov.info.',
+                    '.NET: dotnet test --collect "XPlat Code Coverage" gera coverage.cobertura.xml.',
+                    'Sem testes ainda: comece pelos arquivos do ranking "Por onde começar". Teste o que mais quebra, não o que é mais fácil.',
+                    'O gate pode exigir cobertura só no código novo: "coverage": { "minNewCodePercent": 60 }.',
+                ],
+            }, ctx.config.severityOverrides));
+            result.metrics = { testFiles: tests, sourceFiles: source };
         }
         return result;
     }

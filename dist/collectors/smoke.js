@@ -118,16 +118,48 @@ export function discoverRoutes(root, params = {}) {
             }
             if (!/Route|routes|createBrowserRouter|createRouter|RouterModule/.test(text))
                 continue;
+            const components = importMap(text, f);
             for (const m of text.matchAll(/(?:\bpath\s*:\s*|<Route\b[^>]*\bpath=\s*\{?)\s*['"`]([^'"`]*)['"`]/g)) {
+                // o componente da rota, se vier logo em seguida: element: <Pagina /> | component: Pagina
+                const after = text.slice(m.index + m[0].length, m.index + m[0].length + 200);
+                const comp = /(?:element\s*[:=]\s*\{?\s*<|component\s*:\s*)(\w+)/.exec(after)?.[1];
+                const file = (comp && components.get(comp)) || f;
                 if (m[1] === '' || m[1] === '**') {
-                    add('/', f);
+                    add('/', file);
                     continue;
                 }
-                add(m[1], f);
+                add(m[1], file);
             }
         }
     }
     return [...out.values()];
+}
+/** import X from './x' e import { X } from './x' → caminho real do arquivo do componente */
+function importMap(text, file) {
+    const map = new Map();
+    const resolve = (spec) => {
+        const base = path.resolve(path.dirname(file), spec);
+        for (const c of ['', '.tsx', '.ts', '.jsx', '.js', '.vue', '/index.tsx', '/index.ts', '/index.jsx', '/index.js']) {
+            if (existsSync(base + c) && (c || /\.\w+$/.test(base)))
+                return base + c;
+        }
+        return null;
+    };
+    for (const m of text.matchAll(/import\s+(\w+)(?:\s*,\s*\{[^}]*\})?\s+from\s+['"](\.[^'"]+)['"]/g)) {
+        const r = resolve(m[2]);
+        if (r)
+            map.set(m[1], r);
+    }
+    for (const m of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]/g)) {
+        const r = resolve(m[2]);
+        if (r)
+            for (const n of m[1].split(',')) {
+                const name = n.trim().split(/\s+as\s+/).pop();
+                if (name)
+                    map.set(name, r);
+            }
+    }
+    return map;
 }
 const interpolate = (v) => v.replace(/\$\{(\w+)\}/g, (_, k) => process.env[k] ?? '');
 async function checkPage(context, url, cfg, shotFile) {
@@ -138,7 +170,13 @@ async function checkPage(context, url, cfg, shotFile) {
     const consoleErrors = [];
     const failedRequests = [];
     const serverErrors = [];
-    page.on('pageerror', (e) => problems.push({ severity: 'critical', rule: 'uncaught-exception', message: `Erro JavaScript não tratado: ${e.message.split('\n')[0]}`, details: e.stack ? e.stack.split('\n').slice(0, 8) : undefined }));
+    page.on('pageerror', (e) => {
+        const message = `Erro JavaScript não tratado: ${e.message.split('\n')[0]}`;
+        // o StrictMode do React roda os efeitos duas vezes em dev: o mesmo erro conta uma vez
+        if (problems.some((p) => p.message === message))
+            return;
+        problems.push({ severity: 'critical', rule: 'uncaught-exception', message, details: e.stack ? e.stack.split('\n').slice(0, 8) : undefined });
+    });
     page.on('console', (m) => {
         if (m.type() !== 'error')
             return;
@@ -185,8 +223,11 @@ async function checkPage(context, url, cfg, shotFile) {
         const text = (body?.innerText ?? '').trim();
         const visualOnly = body ? body.querySelectorAll('img,svg,canvas,video,iframe').length : 0;
         const overlay = document.querySelector('vite-error-overlay, nextjs-portal');
-        const appError = /Application error: a client-side exception has occurred|Unhandled Runtime Error/i.test(text);
-        return { textLen: text.length, visualOnly, overlay: overlay ? (overlay.shadowRoot?.textContent ?? overlay.textContent ?? '').trim().slice(0, 300) : '', appError, sample: text.slice(0, 200) };
+        // telas de erro padrão: Next.js e React Router (errorElement padrão)
+        const appError = /Application error: a client-side exception has occurred|Unhandled Runtime Error|Unexpected Application Error/i.test(text);
+        // SPA responde 200 para qualquer rota: o 404 só aparece no texto da página
+        const soft404 = text.length < 400 && /\b404\b|p[áa]gina n[ãa]o encontrada|page not found|not found/i.test(text);
+        return { textLen: text.length, visualOnly, overlay: overlay ? (overlay.shadowRoot?.textContent ?? overlay.textContent ?? '').trim().slice(0, 300) : '', appError, soft404, sample: text.slice(0, 200) };
     }).catch(() => null);
     if (state) {
         if (state.overlay)
@@ -195,6 +236,8 @@ async function checkPage(context, url, cfg, shotFile) {
             problems.push({ severity: 'critical', rule: 'app-error', message: `O app mostrou uma tela de erro: ${state.sample.split('\n')[0]}` });
         else if (status < 400 && state.textLen < 10 && state.visualOnly === 0)
             problems.push({ severity: 'critical', rule: 'blank-page', message: 'Tela em branco: a página carregou sem conteúdo (provável erro no render)' });
+        else if (status < 400 && state.soft404)
+            problems.push({ severity: 'major', rule: 'soft-404', message: `Rota inexistente: a página mostra "${state.sample.split('\n')[0]}" (link quebrado ou rota removida)` });
     }
     if (consoleErrors.length)
         problems.push({ severity: 'major', rule: 'console-error', message: `${consoleErrors.length} erro(s) no console: ${consoleErrors[0]}`, details: [...new Set(consoleErrors)].slice(0, 20) });
@@ -204,13 +247,78 @@ async function checkPage(context, url, cfg, shotFile) {
         problems.push({ severity: 'major', rule: 'request-failed', message: `${failedRequests.length} requisição(ões) falharam: ${failedRequests[0]}`, details: [...new Set(failedRequests)].slice(0, 20) });
     if (ms > 10_000 && !problems.length)
         problems.push({ severity: 'info', rule: 'slow-page', message: `Página lenta: ${(ms / 1000).toFixed(1)}s para carregar` });
+    // links da mesma origem, para navegar além das rotas conhecidas
+    const links = await page.$$eval('a[href]', (as) => as.map((a) => a.href)).catch(() => []);
+    // interação: botões que abrem modal precisam deixar um modal aberto
+    if (status < 400) {
+        const route = new URL(url).pathname;
+        const extra = (cfg.clicks ?? []).filter((c) => !c.route || c.route === route).map((c) => c.selector);
+        await checkDialogs(page, url, extra, problems);
+    }
     if (problems.some((p) => p.severity === 'critical' || p.severity === 'major')) {
         await page.screenshot({ path: shotFile, fullPage: false }).catch(() => undefined);
     }
-    // links da mesma origem, para navegar além das rotas conhecidas
-    const links = await page.$$eval('a[href]', (as) => as.map((a) => a.href)).catch(() => []);
     await page.close();
     return { problems, links, ms };
+}
+// ---------------- interação: modais ----------------
+const DIALOG_SEL = '[role="dialog"], [role="alertdialog"], dialog[open], [aria-modal="true"]';
+/** Botões que declaram abrir um modal (boa prática de acessibilidade) ou marcados para o Farol */
+const OPENER_SEL = '[aria-haspopup="dialog"], [aria-haspopup="true"], [data-farol-click]';
+async function visibleDialogs(page) {
+    return page.evaluate((sel) => [...document.querySelectorAll(sel)].filter((el) => {
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
+    }).length, DIALOG_SEL).catch(() => 0);
+}
+/**
+ * Clica em cada botão que abre modal (até 10 por página, recarregando a página entre um e outro)
+ * e confere se o modal continua aberto. Um observador no DOM registra se algum modal chegou a aparecer:
+ * assim dá para separar "abriu e fechou sozinho" (bug de evento, ex.: clique fora) de "não abriu nada".
+ */
+async function checkDialogs(page, url, extraSelectors, problems) {
+    const selector = [OPENER_SEL, ...extraSelectors].join(', ');
+    const total = await page.locator(selector).count().catch(() => 0);
+    for (let i = 0; i < Math.min(total, 10); i++) {
+        if (i > 0) {
+            await page.goto(url, { waitUntil: 'load', timeout: 30_000 }).catch(() => undefined);
+            await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => undefined);
+        }
+        const btn = page.locator(selector).nth(i);
+        if (!(await btn.isVisible().catch(() => false)))
+            continue;
+        const label = ((await btn.innerText().catch(() => '')) || (await btn.getAttribute('aria-label').catch(() => '')) || `botão ${i + 1}`).trim().replace(/\s+/g, ' ').slice(0, 60);
+        await page.evaluate((sel) => {
+            const w = window;
+            w.__farolDialogSeen = false;
+            const isDialog = (n) => n instanceof Element && (n.matches(sel) || n.querySelector(sel) !== null);
+            new MutationObserver((records) => {
+                for (const r of records) {
+                    if ([...r.addedNodes].some(isDialog))
+                        w.__farolDialogSeen = true;
+                    if (r.type === 'attributes' && r.target instanceof Element && r.target.matches(sel))
+                        w.__farolDialogSeen = true;
+                }
+            }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'role', 'aria-modal', 'hidden', 'style', 'class'] });
+        }, DIALOG_SEL).catch(() => undefined);
+        const before = await visibleDialogs(page);
+        try {
+            await btn.click({ timeout: 5_000 });
+        }
+        catch (e) {
+            problems.push({ severity: 'major', rule: 'click-failed', message: `Não foi possível clicar em "${label}": ${e.message.split('\n')[0]}` });
+            continue;
+        }
+        await page.waitForTimeout(800);
+        const after = await visibleDialogs(page);
+        if (after > before)
+            continue; // o modal abriu e ficou aberto
+        const seen = await page.evaluate(() => window.__farolDialogSeen).catch(() => false);
+        problems.push(seen
+            ? { severity: 'critical', rule: 'dialog-closes-itself', message: `O botão "${label}" abre o modal e ele fecha sozinho na mesma hora (provável clique propagando para um "fechar ao clicar fora")` }
+            : { severity: 'major', rule: 'dialog-not-opened', message: `O botão "${label}" deveria abrir um modal, mas nenhum modal apareceu` });
+    }
 }
 // ---------------- coletor ----------------
 export async function smokeCollector(ctx) {
@@ -257,7 +365,10 @@ export async function smokeCollector(ctx) {
             const slug = key === '/' ? 'home' : key.replace(/[^\w-]+/g, '_').replace(/^_|_$/g, '');
             const shot = path.join(shots, `${slug}.png`);
             const { problems, links, ms } = await checkPage(context, base + key, cfg, shot);
-            process.stdout.isTTY || console.log(`    smoke ${key} ${problems.length ? `✘ ${problems.length}` : '✔'} ${(ms / 1000).toFixed(1)}s`);
+            // uma linha por rota (no terminal, limpa antes a linha de progresso "⏳ rodando")
+            if (process.stdout.isTTY)
+                process.stdout.write('\r\x1b[2K');
+            console.log(`    ${problems.length ? '✘' : '✔'} ${key}${problems.length ? `  ${problems.map((p) => p.rule).join(', ')}` : ''}  ${(ms / 1000).toFixed(1)}s`);
             for (const p of problems) {
                 result.findings.push(makeFinding({
                     tool: 'smoke', ruleId: `smoke/${p.rule}`, category: 'bug', severity: p.severity,

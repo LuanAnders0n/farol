@@ -68,3 +68,31 @@ export async function stagedFiles(root: string): Promise<string[]> {
   if (r.code !== 0) return [];
   return r.stdout.split(/\r?\n/).filter(Boolean).map((f) => path.resolve(root, f));
 }
+
+/** Branch principal do repositório (origin/HEAD, ou main/master/develop que existir). */
+export async function defaultBranch(root: string): Promise<string | null> {
+  const head = await git(root, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']);
+  if (head.code === 0 && head.stdout.trim()) return head.stdout.trim();
+  for (const b of ['origin/main', 'origin/master', 'origin/develop', 'main', 'master', 'develop']) {
+    if ((await git(root, ['rev-parse', '--verify', '--quiet', b])).code === 0) return b;
+  }
+  return null;
+}
+
+/**
+ * Referência de "código novo" quando não há baseline nem --since (newCodeOnly):
+ *  1. CI em push: o commit anterior ao push (CI_COMMIT_BEFORE_SHA)
+ *  2. numa branch de feature: o ponto onde ela saiu da principal
+ *  3. na própria principal: só o que ainda não foi commitado
+ */
+export async function autoNewCodeRef(root: string): Promise<{ ref: string; label: string } | null> {
+  const before = process.env.CI_COMMIT_BEFORE_SHA;
+  if (before && !/^0+$/.test(before)) return { ref: before, label: `push anterior (${before.slice(0, 8)})` };
+  const main = await defaultBranch(root);
+  if (main) {
+    const [mb, head] = await Promise.all([git(root, ['merge-base', main, 'HEAD']), git(root, ['rev-parse', 'HEAD'])]);
+    if (mb.code === 0 && head.code === 0 && mb.stdout.trim() !== head.stdout.trim()) return { ref: main, label: main };
+  }
+  if ((await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])).code === 0) return { ref: 'HEAD', label: 'último commit (só o que não foi commitado)' };
+  return null;
+}

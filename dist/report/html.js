@@ -52,7 +52,16 @@ tr.row{cursor:pointer}tr.row:hover td{background:color-mix(in srgb,var(--accent)
 .detail a{color:var(--accent)}
 .warn li{margin-bottom:4px;color:var(--muted)}
 .empty{color:var(--muted);padding:20px;text-align:center}
+.trend-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:24px}
+.trend-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.delta{font-size:12px;color:var(--muted)}.delta.good{color:var(--ok)}.delta.bad{color:var(--bad)}
 .count{color:var(--muted);font-size:12px;margin-left:auto}
+.tag.likely{background:var(--critical)}.tag.frag{background:transparent;color:var(--major);border:1px solid var(--major)}
+.hot td{vertical-align:middle}.hot .rank{color:var(--muted);font-variant-numeric:tabular-nums;width:28px}
+.hot .file{cursor:pointer;color:var(--accent)}.hot .why{color:var(--muted);font-size:12px}
+.score{display:flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;font-size:12px}
+.score i{display:block;height:6px;border-radius:3px;background:var(--accent)}
+.adopt{margin-top:10px;font-size:12px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -66,7 +75,11 @@ tr.row{cursor:pointer}tr.row:hover td{background:color-mix(in srgb,var(--accent)
 </header>
 <section class="grid" id="kpis"></section>
 <section class="panel" id="trendPanel"><h2>Evolução</h2><div id="trend"></div></section>
-<section class="panel">
+<section class="panel" id="hotPanel"><h2>🎯 Por onde começar</h2><div class="sub" id="hotSub" style="margin-bottom:10px"></div>
+  <table class="hot"><colgroup><col style="width:32px"><col style="width:min(38%,460px)"><col style="width:120px"><col></colgroup>
+  <thead><tr><th>#</th><th>Arquivo</th><th>Prioridade</th><th>Por quê</th></tr></thead><tbody id="hotRows"></tbody></table>
+  <div class="adopt" id="adopt"></div></section>
+<section class="panel" id="findingsPanel">
   <div class="filters">
     <input type="search" id="q" placeholder="Buscar por arquivo, regra ou mensagem">
     <select id="cat"><option value="">Todas as categorias</option></select>
@@ -88,7 +101,7 @@ tr.row{cursor:pointer}tr.row:hover td{background:color-mix(in srgb,var(--accent)
 const D = JSON.parse(document.getElementById('data').textContent);
 const SEV = ['blocker','critical','major','minor','info'];
 const SEV_PT = {blocker:'Bloqueante',critical:'Crítico',major:'Alto',minor:'Baixo',info:'Info'};
-const CAT_PT = {bug:'Bug',vulnerability:'Vulnerabilidade','code-smell':'Code smell',duplication:'Duplicação',dependency:'Dependência',coverage:'Cobertura'};
+const CAT_PT = {bug:'Bug',vulnerability:'Vulnerabilidade','code-smell':'Code smell',duplication:'Duplicação',dependency:'Dependência',coverage:'Cobertura',license:'Licença'};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const $ = id => document.getElementById(id);
 const fmt = n => n == null ? '—' : (Math.round(n * 10) / 10).toLocaleString('pt-BR');
@@ -116,21 +129,58 @@ $('kpis').innerHTML =
   kpi('Duplicação', dup == null ? '—' : fmt(dup) + '%') +
   (D.ignoredCount ? kpi('Ignorados', D.ignoredCount, '<div class="kpi-label">farol-ignore / farol.ignore.json</div>') : '');
 
-// ---- tendência ----
+// ---- tendência: um gráfico por medida, cada um com a própria escala ----
+// (numa escala só, 2 críticos ao lado de 2000 achados viram uma linha reta no chão)
 const H = D.history;
 if (H.length < 2) { $('trend').innerHTML = '<div class="empty">O gráfico aparece a partir da segunda análise.</div>'; }
 else {
-  const W = 1100, Hh = 170, P = {l:36, r:12, t:10, b:24};
-  const max = Math.max(1, ...H.map(h => h.total));
-  const x = i => P.l + (i / (H.length - 1)) * (W - P.l - P.r);
-  const y = v => P.t + (1 - v / max) * (Hh - P.t - P.b);
-  const line = (key, color) => '<polyline fill="none" stroke="' + color + '" stroke-width="2" points="' + H.map((h, i) => x(i) + ',' + y(key(h))).join(' ') + '"/>' +
-    H.map((h, i) => '<circle cx="' + x(i) + '" cy="' + y(key(h)) + '" r="3" fill="' + color + '"><title>' + new Date(h.date).toLocaleDateString('pt-BR') + (h.commit ? ' · ' + h.commit : '') + ': ' + key(h) + '</title></circle>').join('');
-  const ticks = [0, Math.round(max / 2), max].map(v => '<text x="' + (P.l - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + v + '</text><line x1="' + P.l + '" x2="' + (W - P.r) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)"/>').join('');
-  const labels = [0, H.length - 1].map(i => '<text x="' + x(i) + '" y="' + (Hh - 6) + '" text-anchor="' + (i ? 'end' : 'start') + '">' + new Date(H[i].date).toLocaleDateString('pt-BR') + '</text>').join('');
-  $('trend').innerHTML = '<svg viewBox="0 0 ' + W + ' ' + Hh + '" width="100%" role="img" aria-label="Evolução dos achados">' + ticks + labels +
-    line(h => h.total, 'var(--accent)') + line(h => h.bySeverity.blocker + h.bySeverity.critical, 'var(--critical)') + '</svg>' +
-    '<div class="legend"><span><i class="dot" style="background:var(--accent)"></i>Total</span><span><i class="dot" style="background:var(--critical)"></i>Bloqueantes + críticos</span></div>';
+  const sameDay = new Date(H[0].date).toDateString() === new Date(H[H.length - 1].date).toDateString();
+  const when = h => { const d = new Date(h.date); return sameDay ? d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }); };
+  const full = h => new Date(h.date).toLocaleString('pt-BR') + (h.commit ? ' · ' + h.commit : '');
+  const chart = (title, key, color) => {
+    const W = 540, Hh = 160, P = { l: 48, r: 14, t: 14, b: 26 };
+    const vals = H.map(key);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (lo === hi) { lo = Math.max(0, lo - 1); hi = hi + 1; }
+    const pad = (hi - lo) * 0.15; lo = Math.max(0, lo - pad); hi = hi + pad;
+    const x = i => P.l + (i / (H.length - 1)) * (W - P.l - P.r);
+    const y = v => P.t + (1 - (v - lo) / (hi - lo)) * (Hh - P.t - P.b);
+    const ticks = [lo, (lo + hi) / 2, hi].map(v => Math.round(v)).filter((v, i, a) => a.indexOf(v) === i)
+      .map(v => '<line x1="' + P.l + '" x2="' + (W - P.r) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)"/><text x="' + (P.l - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + v.toLocaleString('pt-BR') + '</text>').join('');
+    const idx = H.length <= 6 ? H.map((_, i) => i) : [0, Math.floor((H.length - 1) / 2), H.length - 1];
+    const labels = idx.map(i => '<text x="' + x(i) + '" y="' + (Hh - 6) + '" text-anchor="' + (i === 0 ? 'start' : i === H.length - 1 ? 'end' : 'middle') + '">' + when(H[i]) + '</text>').join('');
+    const line = '<polyline fill="none" stroke="' + color + '" stroke-width="2" points="' + H.map((h, i) => x(i) + ',' + y(key(h))).join(' ') + '"/>';
+    const dots = H.map((h, i) => '<circle cx="' + x(i) + '" cy="' + y(key(h)) + '" r="3.5" fill="' + color + '"><title>' + full(h) + ': ' + key(h).toLocaleString('pt-BR') + '</title></circle>').join('');
+    const last = vals[vals.length - 1], prev = vals[vals.length - 2], diff = last - prev;
+    const pct = prev ? ' (' + (diff < 0 ? '−' : '+') + (Math.round(Math.abs(diff) / prev * 1000) / 10).toLocaleString('pt-BR') + '%)' : '';
+    // menos achados é sempre melhor: queda em verde, alta em vermelho
+    const delta = diff === 0 ? 'igual à última análise' : (diff < 0 ? '▼ ' : '▲ ') + Math.abs(diff).toLocaleString('pt-BR') + pct + ' desde a última análise';
+    return '<div><div class="kpi-label">' + title + '</div><div class="trend-head"><span class="kpi">' + last.toLocaleString('pt-BR') + '</span><span class="delta ' + (diff === 0 ? '' : diff < 0 ? 'good' : 'bad') + '">' + delta + '</span></div>' +
+      '<svg viewBox="0 0 ' + W + ' ' + Hh + '" width="100%" role="img" aria-label="' + title + ' ao longo das análises">' + ticks + labels + line + dots + '</svg></div>';
+  };
+  $('trend').innerHTML = '<div class="trend-grid">' +
+    chart('Total de achados', h => h.total, 'var(--accent)') +
+    chart('Bloqueantes + críticos', h => h.bySeverity.blocker + h.bySeverity.critical, 'var(--critical)') +
+    '</div>';
+}
+
+// ---- por onde começar (hotspots) ----
+const HS = D.hotspots;
+if (!HS || !HS.hotspots.length) $('hotPanel').style.display = 'none';
+else {
+  $('hotSub').textContent = 'Arquivos que mais mudam, mais recebem correções e acumulam achados, nos últimos ' + HS.months + ' meses (' + HS.events + ' entregas). Mexer neles primeiro dá o maior retorno. Clique no arquivo para ver os achados dele.';
+  const top = HS.hotspots[0].score || 1;
+  $('hotRows').innerHTML = HS.hotspots.map((h, i) => '<tr><td class="rank">' + (i + 1) + '</td><td class="file" data-file="' + esc(h.file) + '">' + esc(h.file) + '</td>' +
+    '<td><div class="score"><i style="width:' + Math.max(4, Math.round(h.score / top * 70)) + 'px"></i>' + fmt(h.score) + '</div></td>' +
+    '<td class="why">' + esc(h.reasons.join(' · ')) + ' · última mudança ' + new Date(h.lastChange).toLocaleDateString('pt-BR') + '</td></tr>').join('');
+  document.querySelectorAll('.hot .file').forEach(td => td.onclick = () => {
+    $('q').value = td.dataset.file; $('onlyNew').checked = false; render();
+    $('findingsPanel').scrollIntoView({ behavior: 'smooth' });
+  });
+  const parts = [];
+  if (HS.ticketAdoption != null) parts.push('Entregas dos últimos 90 dias que citam o chamado: <b>' + fmt(HS.ticketAdoption) + '%</b> de ' + HS.recentEvents + '. Quanto mais citarem, mais preciso fica o ranking.');
+  if (HS.shallow) parts.push('⚠ Clone raso: histórico incompleto.');
+  $('adopt').innerHTML = parts.join(' ');
 }
 
 // ---- filtros e tabela ----
@@ -152,19 +202,23 @@ function render() {
   const q = $('q').value.toLowerCase(), cat = $('cat').value, tool = $('tool').value, onlyNew = $('onlyNew').checked;
   const sevs = new Set([...document.querySelectorAll('[data-sev]')].filter(c => c.checked).map(c => c.dataset.sev));
   const list = F.filter(f => sevs.has(f.severity) && (!cat || f.category === cat) && (!tool || f.tool === tool) && (!onlyNew || f.isNew !== false)
-    && (!q || (f.file + ' ' + f.ruleId + ' ' + f.message).toLowerCase().includes(q)));
+    && (!q || (f.file + ' ' + f.ruleId + ' ' + f.message + (f.fragile ? ' padrão frágil' : '')).toLowerCase().includes(q)));
   $('count').textContent = list.length + ' de ' + F.length;
   const shown = list.slice(0, 1500);
   $('rows').innerHTML = shown.length ? shown.map((f, i) => {
     const ex = D.explanations[f.fingerprint];
-    let html = '<tr class="row" data-i="' + i + '"><td><span class="sev" style="color:var(--' + f.severity + ')">' + SEV_PT[f.severity] + '</span></td>' +
-      '<td><div class="msg">' + esc(f.message) + '</div>' + (f.isNew === true ? '<span class="tag">novo</span>' : '') + (ex ? '<span class="tag ai">IA</span>' : '') +
+    let html = '<tr class="row" data-i="' + i + '"><td><span class="sev" style="color:var(--' + f.severity + ')"' + (f.why ? ' title="' + esc(f.why) + '"' : '') + '>' + SEV_PT[f.severity] + '</span></td>' +
+      '<td><div class="msg">' + esc(f.message) + '</div>' + (f.isNew === true ? '<span class="tag">novo</span>' : '') +
+      (f.fragile ? '<span class="tag frag" title="Funciona hoje, mas quebra fácil com uma mudança. Não barra o gate.">padrão frágil</span>'
+        : (f.category === 'bug' && (f.severity === 'blocker' || f.severity === 'critical') ? '<span class="tag likely" title="Comportamento errado provável em tempo de execução">bug provável</span>' : '')) +
+      (ex ? '<span class="tag ai">IA</span>' : '') +
       '<div class="rule">' + esc(f.ruleId) + ' · ' + (CAT_PT[f.category] || f.category) + ' · ' + esc(f.tool) + (f.alsoReportedBy ? ' (+' + esc(f.alsoReportedBy.join(', ')) + ')' : '') + '</div></td>' +
       '<td class="file">' + esc(f.file) + ':' + f.line + '</td></tr>';
     if (open === f.fingerprint + ':' + f.line) {
       const long = f.message.length > 220;
       html += '<tr class="detail"><td></td><td colspan="2">' +
         (long ? '<p class="full">' + esc(f.message) + '</p>' : '') +
+        (f.why ? '<p class="sub">Por que ' + SEV_PT[f.severity] + ': ' + esc(f.why) + '</p>' : '') +
         (f.details && f.details.length ? '<ul>' + f.details.map(d => '<li>' + esc(d).replace(/https?:\\/\\/[^\\s<]+/g, u => '<a href="' + u + '" target="_blank" rel="noopener">' + u + '</a>') + '</li>').join('') + '</ul>' : '') +
         (ex ? md(ex.text) + '<div class="rule">explicação: ' + esc(ex.model) + '</div>' : '<span class="sub">Sem explicação de IA (rode <code>farol explain</code>).</span>') +
         (f.helpUri ? '<p><a href="' + esc(f.helpUri) + '" target="_blank" rel="noopener">Documentação da regra ↗</a></p>' : '') +

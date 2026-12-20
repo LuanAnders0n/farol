@@ -24,6 +24,9 @@ export function printSummary(cfg, findings, results, gate, outDir, ignoredCount,
         const cats = Object.keys(categoryLabel).filter((k) => findings.some((f) => f.category === k));
         if (cats.length)
             log('  ' + cats.map((k) => `${categoryLabel[k]}: ${findings.filter((f) => f.category === k).length}`).join('  '));
+        const fragile = findings.filter((f) => f.fragile).length;
+        if (fragile)
+            log(c(90, `  Padrões frágeis: ${fragile} (funcionam hoje, quebram fácil; ficam como major e não barram o gate)`));
         if (gate.newCodeOnly)
             log(`  ${c(1, `Novos: ${findings.filter(counts).length}`)} ${c(90, '(o gate considera só estes)')}`);
         if (ignoredCount)
@@ -34,7 +37,7 @@ export function printSummary(cfg, findings, results, gate, outDir, ignoredCount,
         log('');
         log(c(1, '  Bloqueantes:'));
         for (const f of blocking.slice(0, 25)) {
-            log(`  ${c(COLOR[f.severity], f.severity.toUpperCase().padEnd(8))} ${f.file}:${f.line}  ${c(90, f.ruleId)}  ${f.message}`);
+            log(`  ${c(COLOR[f.severity], f.severity.toUpperCase().padEnd(8))} ${f.file}:${f.line}  ${c(90, f.ruleId)}  ${f.message.split(/\r?\n/)[0]}`);
         }
         if (blocking.length > 25)
             log(c(90, `  ... e mais ${blocking.length - 25} (veja o relatório)`));
@@ -48,7 +51,7 @@ export function printSummary(cfg, findings, results, gate, outDir, ignoredCount,
     }
     if (!compact) {
         log('');
-        log(`  Relatório: ${outDir}/report.html  ·  também: farol.sarif, gl-code-quality.json, findings.json`);
+        log(`  Relatório: ${outDir}/report.html  ·  abra com: ${outDir.replace(/\\/g, '/').endsWith('smoke') ? 'farol open smoke' : 'farol open'}`);
     }
     log('');
     log(gate.passed ? c(32, '  ✔ Quality gate APROVADO') : c(31, `  ✘ Quality gate REPROVADO: ${gate.reasons.join('; ')}`));

@@ -23,6 +23,13 @@ export interface Finding {
   isNew?: boolean;
   /** Outras ferramentas que acusaram o mesmo problema na mesma linha */
   alsoReportedBy?: string[];
+  /**
+   * Padrão frágil: funciona hoje, mas quebra fácil com uma mudança (ex.: hook chamado dentro de if).
+   * Fica como major (não barra o gate). Sem a marca, um bug crítico é "bug provável".
+   */
+  fragile?: boolean;
+  /** Por que o achado tem essa severidade (régua de impacto). Fora do fingerprint. */
+  why?: string;
 }
 
 export interface CollectorResult {
@@ -104,6 +111,8 @@ export interface FarolConfig {
     ignoreRequests?: string[];
     /** Cabeçalhos extras; ${VAR} vira variável de ambiente (ex.: "Bearer ${FAROL_SMOKE_TOKEN}") */
     headers?: Record<string, string>;
+    /** Botões extras que abrem modal, por rota: [{ "route": "/pedidos", "selector": "#novo-pedido" }] */
+    clicks?: Array<{ route?: string; selector: string }>;
     /** Rodar também dentro do "farol analyze" (padrão: só no "farol smoke") */
     inAnalyze?: boolean;
   };
@@ -128,6 +137,27 @@ export interface FarolConfig {
   docker: {
     /** Imagem para o Trivy varrer (ex.: "minha-api:latest"). Sem isso, só o Dockerfile é analisado. */
     image?: string;
+  };
+  /**
+   * Gate só no código novo, mesmo sem baseline: compara com a base do MR, o push anterior (CI)
+   * ou a branch principal. Na própria branch principal, sem push anterior, vale o que não foi commitado.
+   */
+  newCodeOnly?: boolean;
+  /** Ranking "por onde começar": histórico do git × achados */
+  hotspots: {
+    /** Meses de histórico considerados (padrão 12) */
+    months: number;
+    /** Quantos arquivos mostrar (padrão 10) */
+    top: number;
+    /** Regex (sem diferenciar maiúsculas) que marca um commit/branch como correção */
+    fixPattern: string;
+  };
+  /** Padrão de citar o chamado no commit, na branch ou no título do MR */
+  tickets: {
+    /** Regex do número do chamado (padrão: ADAM-123 ou #456) */
+    pattern: string;
+    /** off = não verifica · warn = avisa · block = barra o commit/MR sem chamado */
+    mode: 'off' | 'warn' | 'block';
   };
   /** Abre o report.html no navegador ao fim do analyze (fora do CI) */
   openReport?: boolean;

@@ -31,6 +31,12 @@ export const DEFAULT_CONFIG: FarolConfig = {
   smoke: {},
   java: {},
   docker: {},
+  hotspots: {
+    months: 12,
+    top: 10,
+    fixPattern: '(^|[^a-z])(fix|fixes|fixed|bug|bugfix|hotfix|corrig\\w*|corre[cç][aãoõ]\\w*|conserta\\w*|erro)([^a-z]|$)',
+  },
+  tickets: { pattern: '\\b[A-Z][A-Z0-9]+-\\d+\\b|#\\d+\\b', mode: 'warn' },
   ai: { provider: 'anthropic' },
 };
 
@@ -63,6 +69,8 @@ export function loadConfig(root: string): FarolConfig {
     strict: { ...DEFAULT_CONFIG.strict, ...user.strict },
     architecture: { ...DEFAULT_CONFIG.architecture, ...user.architecture },
     smoke: { ...DEFAULT_CONFIG.smoke, ...user.smoke },
+    hotspots: { ...DEFAULT_CONFIG.hotspots, ...user.hotspots },
+    tickets: { ...DEFAULT_CONFIG.tickets, ...user.tickets },
     ai: { ...DEFAULT_CONFIG.ai, ...user.ai },
   };
 }

@@ -22,7 +22,23 @@ const isReact = ['React', 'Next.js'].includes(framework);
 const runtimeGlobals = {
   ...(runtime !== 'node' ? globals.browser : {}),
   ...(runtime !== 'browser' ? globals.node : {}),
+  // no front, o bundler (webpack/CRA, Next, Vite com define) troca process.env.X pelo valor no build
+  ...(runtime === 'browser' ? { process: 'readonly' } : {}),
 };
+
+// Ambientes por tipo de arquivo. Sem isso, no-undef acusa process/require/jest/workbox que existem de verdade,
+// e a variável que não existe (ReferenceError em produção) fica perdida no meio do ruído.
+// Com os ambientes certos, todo no-undef que sobra é bug, e por isso ele é crítico na régua (src/impact.ts).
+const NODE_FILES = [
+  'scripts/**', 'config/**', 'bin/**', 'server/**', '.storybook/**', '**/plop*/**',
+  '**/*.config.{js,mjs,cjs,ts,mts,cts}', '**/.*rc.{js,cjs,mjs}', '**/*.cjs',
+  '**/{plopfile,gulpfile,Gruntfile,config-overrides,webpack*}.{js,cjs,mjs,ts}',
+];
+const TEST_FILES = [
+  '**/*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}', '**/__tests__/**', '**/__mocks__/**', 'test/**', 'tests/**',
+  '**/{setupTests,test-utils,jest.setup,vitest.setup}.{js,jsx,ts,tsx}',
+];
+const SERVICE_WORKER_FILES = ['**/{sw,service-worker,serviceworker}.{js,ts}', '**/*-{sw,service-worker}.{js,ts}', '**/*.sw.{js,ts}'];
 
 export default tseslint.config(
   { ignores: ignore },
@@ -126,7 +142,9 @@ export default tseslint.config(
   hasTsconfig
     ? {
         files: ['**/*.{ts,tsx,mts,cts}'],
-        languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: root } },
+        // allowDefaultProject: arquivos de config na raiz (vite.config.ts, eslint.config.js...) ficam fora do
+        // tsconfig do app; sem isso o ESLint dá "parsing error" neles
+        languageOptions: { parserOptions: { projectService: { allowDefaultProject: ['*.js', '*.mjs', '*.cjs', '*.ts', '*.mts', '*.cts'] }, tsconfigRootDir: root } },
         rules: {
           '@typescript-eslint/no-floating-promises': 'error',
           '@typescript-eslint/no-misused-promises': 'error',
@@ -150,4 +168,20 @@ export default tseslint.config(
         },
       }
     : {},
+  { files: NODE_FILES, languageOptions: { globals: { ...globals.node, ...globals.commonjs } } },
+  { files: ['**/*.cjs'], languageOptions: { sourceType: 'commonjs' } },
+  { files: TEST_FILES, languageOptions: { globals: { ...globals.jest, ...globals.vitest, ...globals.mocha } } },
+  { files: SERVICE_WORKER_FILES, languageOptions: { globals: { ...globals.serviceworker, workbox: 'readonly' } } },
+  // arquivos de configuração (vite.config.ts, *.config.js): regras de "any vazando" só geram ruído
+  {
+    files: ['**/*.config.{js,mjs,cjs,ts,mts,cts}'],
+    rules: {
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-call': 'off',
+      '@typescript-eslint/no-unsafe-return': 'off',
+      '@typescript-eslint/no-unsafe-argument': 'off',
+      '@typescript-eslint/no-unnecessary-condition': 'off',
+    },
+  },
 );

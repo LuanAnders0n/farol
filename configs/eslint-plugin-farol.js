@@ -19,6 +19,29 @@ const isConsoleCall = (stmt) =>
 const hasProp = (obj, name) => obj.type === 'ObjectExpression' && obj.properties.some((p) =>
   p.type === 'SpreadElement' || (p.type === 'Property' && ((p.key.type === 'Identifier' && p.key.name === name) || (p.key.type === 'Literal' && p.key.value === name))));
 
+const BROWSER_STORAGE = /\b(localStorage|sessionStorage)\b/;
+
+/**
+ * O texto vem de localStorage/sessionStorage? Olha o próprio argumento e, a um passo de distância,
+ * a variável ou a função do mesmo arquivo que o produz: JSON.parse(getUser()) com getUser() lendo o localStorage.
+ */
+const readsBrowserStorage = (context, arg) => {
+  const sourceCode = context.sourceCode ?? context.getSourceCode();
+  if (BROWSER_STORAGE.test(sourceCode.getText(arg))) return true;
+  const name = arg.type === 'Identifier' ? arg.name
+    : arg.type === 'CallExpression' && arg.callee.type === 'Identifier' ? arg.callee.name : null;
+  if (!name) return false;
+  let variable = null;
+  for (let scope = sourceCode.getScope ? sourceCode.getScope(arg) : context.getScope(); scope && !variable; scope = scope.upper) {
+    variable = scope.set.get(name) ?? null;
+  }
+  const def = variable?.defs[0];
+  // parâmetro e import: a origem está em outro lugar
+  if (!def || (def.type !== 'Variable' && def.type !== 'FunctionName')) return false;
+  const origin = def.type === 'Variable' ? def.node.init : def.node;
+  return !!origin && BROWSER_STORAGE.test(sourceCode.getText(origin));
+};
+
 export default {
   meta: { name: 'eslint-plugin-farol', version: '1.0.0' },
   rules: {
@@ -30,7 +53,12 @@ export default {
             const c = node.callee;
             if (c.type === 'MemberExpression' && c.object.type === 'Identifier' && c.object.name === 'JSON' &&
                 c.property.type === 'Identifier' && c.property.name === 'parse' && !isInsideTry(node)) {
-              context.report({ node, message: 'JSON.parse fora de try/catch: um texto inválido (localStorage, resposta de API) derruba a tela. Envolva em try/catch ou valide antes.' });
+              // a régua (src/impact.ts) reconhece "dado salvo no navegador" nesta mensagem e marca como crítico.
+              // A mensagem genérica fica como era: mudar o texto mudaria o fingerprint dos achados já existentes.
+              const message = node.arguments[0] && readsBrowserStorage(context, node.arguments[0])
+                ? 'JSON.parse de dado salvo no navegador (localStorage/sessionStorage) fora de try/catch: um valor corrompido ou de uma versão antiga do app derruba a tela toda vez que ela abre, até o usuário limpar o navegador. Envolva em try/catch e descarte o valor inválido.'
+                : 'JSON.parse fora de try/catch: um texto inválido (localStorage, resposta de API) derruba a tela. Envolva em try/catch ou valide antes.';
+              context.report({ node, message });
             }
           },
         };

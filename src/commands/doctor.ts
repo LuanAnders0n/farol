@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { dockerfiles, detectStacks, javaBuild, stackLabel } from '../detect.js';
 import type { Stack } from '../types.js';
-import { FAROL_ROOT, findTool, resolvePackageBin } from '../util.js';
+import { FAROL_ROOT, findTool, packageNodeEngine, resolvePackageBin, satisfiesNode } from '../util.js';
+import { yarnMajor } from '../collectors/npm-audit.js';
 import { loadConfig } from '../config.js';
 import { launchBrowser } from '../collectors/smoke.js';
 
@@ -18,7 +19,15 @@ export async function doctor(root: string): Promise<number> {
   if (has('node')) {
     checks.push({ tool: 'eslint', what: 'bugs e segurança JS/TS', level: 'essencial', found: bundled('eslint', 'eslint'), install: 'vem com o Farol' });
     checks.push({ tool: 'typescript', what: 'erros de tipo', level: 'essencial', found: bundled('typescript', 'tsc'), install: 'vem com o Farol' });
-    checks.push({ tool: 'node_modules', what: 'dependências do projeto instaladas (sem elas o tsc acusa imports)', level: 'recomendado', found: existsSync(path.join(root, 'node_modules')), install: 'pnpm install (ou npm install)' });
+    checks.push({ tool: 'node_modules', what: 'dependências do projeto instaladas (sem elas o tsc acusa imports)', level: 'recomendado', found: existsSync(path.join(root, 'node_modules')), install: 'pnpm install (ou npm install / yarn install)' });
+    if (existsSync(path.join(root, 'yarn.lock'))) {
+      checks.push({ tool: 'yarn', what: 'auditoria de dependências (yarn.lock)', level: 'recomendado', found: Boolean(await yarnMajor(root)), install: 'corepack enable (Node 16.10+) ou npm i -g yarn' });
+    }
+    // ferramentas do Farol que exigem uma versão mínima de Node
+    for (const [pkg, what] of [['dependency-cruiser', 'regras de arquitetura'], ['playwright-core', 'smoke test'], ['@secretlint/node', 'busca de segredos']] as const) {
+      const e = packageNodeEngine(pkg, FAROL_ROOT);
+      if (e && !satisfiesNode(e.range)) checks.push({ tool: `node ${process.versions.node}`, what: `${what}: ${pkg} pede Node ${e.range}`, level: 'recomendado', found: false, install: 'use uma versão LTS do Node (22 ou 24)' });
+    }
   }
   if (has('dotnet')) checks.push({ tool: 'dotnet', what: 'build + analisadores Roslyn', level: 'essencial', found: Boolean(await findTool('dotnet', root)), install: 'https://dotnet.microsoft.com/download' });
   if (has('python')) {
@@ -46,7 +55,7 @@ export async function doctor(root: string): Promise<number> {
   }
   checks.push({ tool: 'gitleaks', what: 'segredos (mais regras e histórico; sem ele usa o secretlint)', level: 'opcional', found: Boolean(await findTool('gitleaks', root, ['version'])), install: 'https://github.com/gitleaks/gitleaks#installing' });
   checks.push({ tool: 'semgrep', what: 'regras extras de segurança e regras do time (farol-rules/)', level: 'opcional', found: Boolean(await findTool('semgrep', root)), install: 'pip install semgrep' });
-  checks.push({ tool: 'git', what: 'código novo, baseline por diff, pre-commit', level: 'recomendado', found: Boolean(await findTool('git', root)), install: 'https://git-scm.com' });
+  checks.push({ tool: 'git', what: 'código novo, baseline por diff, pre-commit, ranking por onde começar', level: 'recomendado', found: Boolean(await findTool('git', root)), install: 'https://git-scm.com' });
 
   console.log(`\n🔦 Farol doctor · ${root}`);
   console.log(`   Detectado: ${stackLabel(root, stacks).join(' + ') || 'nenhuma stack'}\n`);

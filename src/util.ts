@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import type { Category, Finding, Severity } from './types.js';
 
@@ -66,7 +67,9 @@ export function fingerprint(...parts: (string | number | undefined)[]): string {
 }
 
 export function makeFinding(f: Omit<Finding, 'fingerprint'>, overrides: Record<string, Severity>): Finding {
-  const severity = overrides[f.ruleId] ?? f.severity;
+  const override = overrides[f.ruleId];
+  const severity = override ?? f.severity;
+  if (override && override !== f.severity) f = { ...f, why: `definido em severityOverrides (padrão do Farol: ${f.severity})` };
   // dependência/cobertura: a mensagem muda (nova CVE, outras linhas), mas é a "mesma" issue
   const stableMsg = f.category === 'dependency' || f.category === 'coverage' || f.category === 'license' ? '' : f.message;
   return { ...f, severity, fingerprint: fingerprint(f.tool, f.ruleId, f.file, stableMsg) };
@@ -104,4 +107,36 @@ export function cacheDir(root: string, ...sub: string[]): string {
   const dir = path.join(root, '.farol', 'cache', ...sub);
   mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+/** Versão do Node atende ao "engines" de um pacote? Suporta os formatos comuns: ^20.12 || ^22 || >=24, >=18.18.0, 20.x */
+export function satisfiesNode(range: string, version = process.versions.node): boolean {
+  const v = version.replace(/^v/, '').split('.').map(Number);
+  const cmp = (a: number[], b: number[]) => { for (let i = 0; i < 3; i++) { const d = (a[i] ?? 0) - (b[i] ?? 0); if (d) return d; } return 0; };
+  return range.split('||').some((alt) => alt.trim().split(/\s+/).filter(Boolean).every((part) => {
+    const m = /^(\^|~|>=|>|<=|<|=)?v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?/.exec(part);
+    if (!m) return true;
+    const [, op = '', maj, min, pat] = m;
+    const want = [Number(maj), min && /\d/.test(min) ? Number(min) : 0, pat && /\d/.test(pat) ? Number(pat) : 0];
+    const c = cmp(v, want);
+    switch (op) {
+      case '>=': return c >= 0;
+      case '>': return c > 0;
+      case '<=': return c <= 0;
+      case '<': return c < 0;
+      case '^': return v[0] === want[0] && c >= 0;
+      case '~': return v[0] === want[0] && v[1] === want[1] && c >= 0;
+      default: return min === undefined || !/\d/.test(min) ? v[0] === want[0] : c === 0 || (pat === undefined && v[0] === want[0] && v[1] === want[1]);
+    }
+  }));
+}
+
+/** "engines.node" de um pacote instalado (lido do package.json dele). */
+export function packageNodeEngine(pkg: string, from: string): { version: string; range: string } | null {
+  try {
+    let file = path.join(from, 'node_modules', pkg, 'package.json');
+    if (!existsSync(file)) file = createRequire(path.join(from, 'package.json')).resolve(`${pkg}/package.json`);
+    const pj = JSON.parse(readFileSync(file, 'utf8')) as { version: string; engines?: { node?: string } };
+    return pj.engines?.node ? { version: pj.version, range: pj.engines.node } : null;
+  } catch { return null; }
 }

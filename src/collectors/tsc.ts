@@ -1,3 +1,4 @@
+import { calibrateDupeKeys } from './eslint.js';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseJsonc } from '../jsonc.js';
@@ -53,6 +54,7 @@ export async function tscCollector(ctx: Context): Promise<CollectorResult> {
       }, ctx.config.severityOverrides));
     }
   }
+  await calibrateDupeKeys(ctx.root, result.findings, ctx.config.severityOverrides);
   result.metrics = { projects: targets.length };
   // para o modo estrito saber o que já é erro hoje
   writeFileSync(path.join(ctx.outDir, 'raw', 'tsc-keys.json'), JSON.stringify([...seen]));

@@ -1,9 +1,10 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_CONFIG } from '../config.js';
 import { findFiles } from '../detect.js';
 import { globToRegExp } from '../glob.js';
 import type { Category, CollectorResult, Context, Severity } from '../types.js';
-import { FAROL_ROOT, makeFinding, parseJsonLoose, resolvePackageBin, runNodeBin, toRepoPath } from '../util.js';
+import { FAROL_ROOT, makeFinding, packageNodeEngine, parseJsonLoose, resolvePackageBin, runNodeBin, satisfiesNode, toRepoPath } from '../util.js';
 import { tsconfigTargets } from './tsc.js';
 
 // ---------------- JS/TS: dependency-cruiser ----------------
@@ -34,6 +35,13 @@ export async function depcruiseCollector(ctx: Context): Promise<CollectorResult>
   const result: CollectorResult = { tool: 'architecture', findings: [], warnings: [] };
   const bin = resolvePackageBin('dependency-cruiser', 'depcruise', FAROL_ROOT);
   if (!bin) { result.warnings.push('dependency-cruiser não encontrado.'); return result; }
+  // o dependency-cruiser recusa versões de Node fora da lista dele (ex.: 21, 23 e 20 antes do 20.12)
+  const engine = packageNodeEngine('dependency-cruiser', FAROL_ROOT);
+  if (engine && !satisfiesNode(engine.range)) {
+    result.warnings.push(`Regras de arquitetura puladas: o dependency-cruiser ${engine.version} só roda no Node ${engine.range.replace(/\s*\|\|\s*/g, ', ')}, e este é o Node ${process.versions.node}. `
+      + 'Troque para uma versão LTS (22 ou 24; versões ímpares como 21 e 23 não são LTS) ou desligue com "collectors": { "architecture": false }.');
+    return result;
+  }
   const src = ['src', 'app', 'lib'].filter((d) => existsSync(path.join(ctx.root, d)));
   if (!src.length) return result;
 
@@ -46,6 +54,9 @@ export async function depcruiseCollector(ctx: Context): Promise<CollectorResult>
       const body = g.replace(/^\*\*\//, '').replace(/\/\*\*$/, '/').replace(/[.+^$()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*').replace(/\?/g, '.');
       return lead ? `(^|/)${body}` : `^${body}`;
     };
+    // só os ignores do usuário: os padrões (dist/, build/...) também batem em node_modules/x/dist e
+    // fariam o dependency-cruiser descartar a dependência inteira (ex.: não ver o import de "vitest")
+    const userIgnores = ctx.config.ignore.filter((g) => !DEFAULT_CONFIG.ignore.includes(g));
     const forbidden = [
       { name: 'no-circular', severity: 'error', from: {}, to: { circular: true } },
       { name: 'not-to-dev-dep', severity: 'error', from: { path: '^(src|app|lib)', pathNot: '(\\.(spec|test|stories)\\.[cm]?[jt]sx?$)|(/__tests__/)|(/test/)' }, to: { dependencyTypes: ['npm-dev'], pathNot: 'node_modules/@types/' } },
@@ -54,14 +65,19 @@ export async function depcruiseCollector(ctx: Context): Promise<CollectorResult>
     config = path.join(ctx.outDir, 'raw', 'depcruise.config.cjs');
     writeFileSync(config, `module.exports = ${JSON.stringify({
       forbidden,
-      options: { tsPreCompilationDeps: true, doNotFollow: { path: 'node_modules' }, exclude: { path: ctx.config.ignore.map(rx).join('|') } },
+      options: { tsPreCompilationDeps: true, doNotFollow: { path: 'node_modules' }, ...(userIgnores.length ? { exclude: { path: userIgnores.map(rx).join('|') } } : {}) },
     }, null, 1)};`);
   }
   const ts = tsconfigTargets(ctx.root)[0];
   const args = [...src, '--config', config, '--output-type', 'json', ...(ts ? ['--ts-config', path.relative(ctx.root, ts)] : [])];
   const res = await runNodeBin(bin, args, ctx.root, 10 * 60_000);
   const json = parseJsonLoose<{ summary?: { violations?: Violation[] } }>(res.stdout);
-  if (!json?.summary) { result.warnings.push(`dependency-cruiser falhou (código ${res.code}): ${res.stderr.trim().split('\n').slice(-1)[0] ?? ''}`); return result; }
+  if (!json?.summary) {
+    const err = res.stderr.trim().split('\n').filter((l) => l.trim() && !/^\s+at /.test(l));
+    const hint = /node version|engine|Unsupported/i.test(res.stderr) ? ' Parece incompatibilidade com a versão do Node: use uma LTS (22 ou 24).' : '';
+    result.warnings.push(`dependency-cruiser falhou (código ${res.code}): ${err.slice(0, 3).join(' | ') || 'sem mensagem'}.${hint}`);
+    return result;
+  }
 
   for (const v of json.summary.violations ?? []) {
     const custom = /^farol-rule-(\d+)$/.exec(v.rule.name);

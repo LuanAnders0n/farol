@@ -2,8 +2,9 @@
 # FAROL_PACKAGE: de onde instalar o Farol (registry npm do GitLab, tarball ou git URL).
 variables:
   FAROL_PACKAGE: "farol"
-  # histórico suficiente para o Farol achar a base do MR (gate só no código novo)
-  GIT_DEPTH: "100"
+  # histórico para o Farol achar a base do MR (gate só no código novo) e montar o ranking "por onde começar".
+  # 0 = histórico completo (ranking preciso). Em repositórios muito grandes, use algo como "500".
+  GIT_DEPTH: "0"
 
 .farol:
   stage: test
@@ -29,7 +30,21 @@ variables:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
+# ---------- Padrão de chamado: o MR cita o chamado (título, branch ou commit)? ----------
+# Com "tickets": { "mode": "block" } no farol.config.json, reprova o MR sem chamado; com "warn", só avisa.
+farol:chamado:
+  stage: test
+  image: node:22
+  before_script:
+    - npm install -g "$FAROL_PACKAGE"
+  script:
+    - farol check-commits
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
 # ---------- JS/TS: front ou API Node/Nest (pnpm) ----------
+# yarn: troque as duas linhas do pnpm por "corepack enable" e "yarn install --frozen-lockfile" (yarn 1)
+# ou "yarn install --immutable" (yarn 2+)
 farol:node:
   extends: .farol
   image: node:22

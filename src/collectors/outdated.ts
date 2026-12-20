@@ -48,7 +48,9 @@ export async function npmOutdatedCollector(ctx: Context): Promise<CollectorResul
   }
 
   // ---- muito desatualizados (precisa de rede e de node_modules) ----
-  const pm = existsSync(pnpmLock) ? 'pnpm' : existsSync(npmLock) ? 'npm' : null;
+  // yarn: o "npm outdated" lê as versões instaladas do node_modules, então serve também
+  const yarn = existsSync(path.join(ctx.root, 'yarn.lock')) && existsSync(path.join(ctx.root, 'node_modules'));
+  const pm = existsSync(pnpmLock) ? 'pnpm' : existsSync(npmLock) || yarn ? 'npm' : null;
   if (!pm) return result;
   const res = await run(pm, pm === 'pnpm' ? ['outdated', '--format', 'json'] : ['outdated', '--json'], { cwd: ctx.root, timeoutMs: 5 * 60_000 });
   const json = parseJsonLoose<Record<string, { current?: string; latest?: string; isDeprecated?: boolean }>>(res.stdout);

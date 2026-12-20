@@ -5,7 +5,10 @@ import { parseArgs } from 'node:util';
 import { isEnabled, loadConfig } from './config.js';
 import { detectStacks, dockerfiles, stackLabel } from './detect.js';
 import { evaluateGate } from './gate.js';
-import { changedLines, gitInfo, stagedFiles } from './git.js';
+import { autoNewCodeRef, changedLines, gitInfo, stagedFiles } from './git.js';
+import { computeHotspots } from './hotspots.js';
+import { checkCommit, checkCommits } from './commands/tickets.js';
+import { hotspotsCommand, printHotspots } from './commands/hotspots.js';
 import { appendHistory, severityCounts } from './history.js';
 import { init } from './init.js';
 import { applyIgnores, dedupe, loadBaseline, loadIgnoreRules, markNew, writeBaseline, BASELINE_FILE } from './precision.js';
@@ -57,8 +60,11 @@ Comandos:
   farol fix                   aplica correções automáticas (eslint --fix, dotnet format)
   farol explain [--max 10]    explica os achados com IA (Anthropic ou API compatível com OpenAI)
   farol open                  abre o último relatório no navegador
+  farol open smoke            abre o último relatório do smoke
   farol report                regera o report.html
-  farol hook install|uninstall  liga/desliga a análise no pre-commit
+  farol hotspots [--months 12] [--top 10]  por onde começar: arquivos que mais mudam, quebram e têm problemas
+  farol check-commits [--since <ref>]     CI: o MR cita o chamado (título, branch ou commit)?
+  farol hook install|uninstall  liga/desliga os hooks: análise no pre-commit e chamado no commit-msg
 
 Coletores: eslint, tsc, knip, audit, licenses (JS/TS) · dotnet-build, nuget-audit (.NET)
            ruff, pyright, pip-audit (Python) · java-build, pmd, osv (Java)
@@ -79,6 +85,7 @@ async function analyze(root, opts) {
         return { code: 2, findings: [] };
     }
     const notes = [];
+    let refLabel;
     if (opts.staged) {
         ctx.files = (await stagedFiles(root)).filter((f) => existsSync(f));
         if (!ctx.files.length) {
@@ -89,7 +96,18 @@ async function analyze(root, opts) {
         ctx.changed = d.changed;
     }
     else {
-        const ref = opts.since ?? process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA;
+        let ref = opts.since ?? process.env.CI_MERGE_REQUEST_DIFF_BASE_SHA;
+        refLabel = opts.since ?? (ref ? 'base do MR' : undefined);
+        // newCodeOnly sem baseline: descobre sozinho contra o que comparar
+        if (!ref && config.newCodeOnly && !opts.ignoreBaseline && !loadBaseline(root)) {
+            const auto = await autoNewCodeRef(root);
+            if (auto) {
+                ref = auto.ref;
+                refLabel = auto.label;
+            }
+            else
+                notes.push('newCodeOnly: sem histórico do git para comparar. Rode "farol baseline" para aceitar o estado atual.');
+        }
         if (ref) {
             const d = await changedLines(root, ref);
             if (d.changed)
@@ -100,7 +118,7 @@ async function analyze(root, opts) {
     }
     const label = stackLabel(root, stacks);
     if (!opts.staged)
-        console.log(`🔦 Analisando ${root} [${label.join(' + ')}]${ctx.changed ? ` · código novo desde ${opts.since ?? 'base do MR'}` : ''}`);
+        console.log(`🔦 Analisando ${root} [${label.join(' + ')}]${ctx.changed ? ` · código novo desde ${refLabel ?? 'a referência'}` : ''}`);
     else
         console.log(`🔦 Farol pre-commit: ${ctx.files.length} arquivo(s) staged`);
     const jobs = [];
@@ -200,10 +218,18 @@ async function analyze(root, opts) {
     const metrics = Object.fromEntries(results.map((r) => [r.tool, r.metrics ?? {}]));
     const warnings = results.flatMap((r) => r.warnings.map((w) => ({ tool: r.tool, message: w })));
     const git = await gitInfo(root);
+    // ranking "por onde começar" (não afeta o gate)
+    let hotspots = null;
+    if (!opts.staged && !opts.sub && isEnabled(config, 'hotspots')) {
+        hotspots = await computeHotspots(root, findings, config);
+        for (const w of hotspots?.warnings ?? [])
+            warnings.push({ tool: 'hotspots', message: w });
+    }
     writeFileSync(path.join(outDir, 'farol.sarif'), JSON.stringify(toSarif(results.map((r) => ({ ...r, findings: findings.filter((f) => f.tool === r.tool) }))), null, 2));
     writeFileSync(path.join(outDir, 'gl-code-quality.json'), JSON.stringify(toGitlabCodeQuality(findings), null, 2));
     writeFileSync(path.join(outDir, 'findings.json'), JSON.stringify({
         generatedAt: new Date().toISOString(), ...git, stacks: label, gate, metrics, warnings, ignoredCount: ignored.length, findings,
+        ...(hotspots ? { hotspots } : {}),
     }, null, 2));
     if (!opts.staged) {
         appendHistory(outDir, {
@@ -213,6 +239,8 @@ async function analyze(root, opts) {
     }
     const reportFile = rerenderReport(root, outDir);
     printSummary(config, findings, results, gate, path.relative(root, outDir) || '.', ignored.length, opts.staged);
+    if (hotspots?.hotspots.length)
+        printHotspots(hotspots, 5);
     if (!opts.staged && reportFile && (opts.open || config.openReport) && canOpenBrowser())
         openInBrowser(reportFile);
     return { code: opts.gate && !gate.passed ? 1 : 0, findings };
@@ -231,6 +259,8 @@ async function main() {
             open: { type: 'boolean', default: false },
             login: { type: 'boolean', default: false },
             url: { type: 'string' },
+            months: { type: 'string' },
+            top: { type: 'string' },
             help: { type: 'boolean', short: 'h' },
         },
     });
@@ -275,9 +305,12 @@ async function main() {
         case 'explain': return explain(rootOf(arg1), { out, max: Number(values.max) || 10, all: values.all, open: values.open });
         case 'report':
         case 'open': {
-            const file = rerenderReport(rootOf(arg1), path.resolve(rootOf(arg1), out));
+            // "farol open smoke" abre o relatório do smoke (que fica em .farol/smoke)
+            const smokeReport = arg1 === 'smoke';
+            const root = rootOf(smokeReport ? arg2 : arg1);
+            const file = rerenderReport(root, path.resolve(root, out, smokeReport ? 'smoke' : ''));
             if (!file) {
-                console.log('Rode "farol analyze" antes.');
+                console.log(smokeReport ? 'Rode "farol smoke" antes.' : 'Rode "farol analyze" antes.');
                 return 2;
             }
             if (cmd === 'open' || values.open)
@@ -286,6 +319,9 @@ async function main() {
             return 0;
         }
         case 'hook': return hook(rootOf(arg2), arg1 ?? '');
+        case 'hotspots': return hotspotsCommand(rootOf(arg1), out, { months: values.months ? Number(values.months) : undefined, top: values.top ? Number(values.top) : undefined, open: values.open });
+        case 'check-commit': return checkCommit(process.cwd(), arg1 ?? '.git/COMMIT_EDITMSG');
+        case 'check-commits': return checkCommits(rootOf(arg1), values.since);
         default:
             console.error(`Comando desconhecido: ${cmd}\n\n${HELP}`);
             return 2;

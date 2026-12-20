@@ -1,28 +1,8 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { detectNodeFlavor } from '../detect.js';
+import { classifyEslint } from '../impact.js';
 import { FAROL_ROOT, cacheDir, makeFinding, readJson, resolvePackageBin, runNodeBin, toRepoPath } from '../util.js';
-/** Regras cujo achado é bug de verdade (não estilo) e merecem severidade crítica. */
-const CRITICAL_RULES = new Set([
-    '@typescript-eslint/no-floating-promises', '@typescript-eslint/no-misused-promises', '@typescript-eslint/await-thenable',
-    'no-unsafe-finally', 'no-self-compare', 'no-unreachable-loop', 'no-constant-binary-expression', 'no-dupe-keys',
-    'no-unsafe-optional-chaining', 'no-cond-assign', 'use-isnan', 'valid-typeof', 'no-func-assign', 'no-import-assign',
-    'sonarjs/no-all-duplicated-branches', 'sonarjs/no-identical-expressions', 'sonarjs/no-use-of-empty-return-value',
-    'sonarjs/no-element-overwrite', 'sonarjs/no-ignored-return', 'sonarjs/no-identical-conditions',
-    'react-hooks/rules-of-hooks', 'react/no-direct-mutation-state', 'react-hooks/set-state-in-render',
-    '@typescript-eslint/only-throw-error', '@typescript-eslint/return-await',
-]);
-const SECURITY_RULES = /^(react\/no-danger|react\/jsx-no-target-blank|react\/jsx-no-script-url|no-eval|no-implied-eval|no-new-func|sonarjs\/(no-hardcoded-(passwords|ip|secrets)|code-eval|insecure-|pseudo-random|no-clear-text-protocols|cookie-no-httponly|unverified-|weak-ssl|hashing|encryption|os-command|sql-queries|xss|disabled-auto-escaping|no-unsafe-unzip|content-security-policy|link-with-target-blank))/;
-const BUG_RULES = /^(farol\/|react-hooks\/(exhaustive-deps|set-state-in-effect|purity|refs|immutability|error-boundaries|static-components)|@typescript-eslint\/(prefer-promise-reject-errors|no-base-to-string|use-unknown-in-catch-callback-variable)|react-hooks\/exhaustive-deps|react\/(jsx-key|no-unstable-nested-components|jsx-no-constructed-context-values|no-array-index-key|void-dom-elements-no-children|no-children-prop)|@angular-eslint\/(no-lifecycle-call|contextual-lifecycle|no-output-native|no-input-rename|use-lifecycle-interface)|no-(unreachable|undef|dupe|unsafe|self|cond-assign|constant|sparse|func-assign|import-assign|loss-of-precision)|use-isnan|valid-typeof|@typescript-eslint\/(no-floating|no-misused|await-thenable|no-unnecessary-condition|switch-exhaustiveness)|sonarjs\/(no-(all-duplicated|identical|use-of-empty|element-overwrite|ignored-return|collection-size|gratuitous|redundant-assignments|empty-collection|invariant-returns|unthrown-error|array-delete|in-misuse|misleading-array-reverse|alphabetical-sort)))/;
-function classify(ruleId, eslintSeverity) {
-    if (SECURITY_RULES.test(ruleId))
-        return { severity: ruleId.startsWith('react/') ? 'major' : 'critical', category: 'vulnerability' };
-    if (CRITICAL_RULES.has(ruleId))
-        return { severity: 'critical', category: 'bug' };
-    const category = BUG_RULES.test(ruleId) ? 'bug' : 'code-smell';
-    // bug com cara de bug é no mínimo major, mesmo que a regra esteja como 'warn'
-    return { severity: eslintSeverity === 2 || category === 'bug' ? 'major' : 'minor', category };
-}
 /** Versão do ESLint a partir do package.json ao lado do binário. */
 function eslintVersion(bin) {
     let dir = path.dirname(bin);
@@ -63,7 +43,7 @@ export async function eslintCollector(ctx, mode = 'main') {
         : ['.'];
     if (!targets.length)
         return result;
-    const args = [...targets, '--format', 'json', '--output-file', outFile, '--no-error-on-unmatched-pattern'];
+    const args = [...targets, '--format', 'json-with-metadata', '--output-file', outFile, '--no-error-on-unmatched-pattern'];
     if (!useProject)
         args.push('--config', path.join(FAROL_ROOT, 'configs', extras ? 'eslint.extras.config.js' : 'eslint.config.js'));
     // velocidade: só reanalisa arquivos que mudaram (cache por conteúdo, funciona também no CI com cache restaurado)
@@ -84,11 +64,16 @@ export async function eslintCollector(ctx, mode = 'main') {
         result.warnings.push(`ESLint falhou (código ${res.code}): ${res.stderr.trim().split('\n').slice(0, 5).join(' | ')}`);
         return result;
     }
-    const files = readJson(outFile) ?? [];
+    const out = readJson(outFile);
+    // ESLint antigo sem json-with-metadata devolveria o array puro do formatter json
+    const files = Array.isArray(out) ? out : out?.results ?? [];
+    const rulesMeta = Array.isArray(out) ? {} : out?.metadata?.rulesMeta ?? {};
     for (const f of files) {
         for (const m of f.messages) {
             const ruleId = m.ruleId ?? (m.fatal ? 'parse-error' : 'eslint');
-            const cls = m.fatal ? { severity: 'major', category: 'bug' } : classify(ruleId, m.severity);
+            const cls = m.fatal
+                ? { severity: 'major', category: 'bug', why: 'o arquivo não pôde ser analisado' }
+                : classifyEslint(ruleId, m.message, rulesMeta[ruleId]?.type);
             result.findings.push(makeFinding({
                 tool: result.tool, ruleId, message: m.message, ...cls,
                 file: toRepoPath(ctx.root, f.filePath), line: m.line ?? 1, endLine: m.endLine, column: m.column,
@@ -96,6 +81,67 @@ export async function eslintCollector(ctx, mode = 'main') {
             }, ctx.config.severityOverrides));
         }
     }
+    await calibrateDupeKeys(ctx.root, result.findings, ctx.config.severityOverrides);
     result.metrics = { files: files.length };
     return result;
+}
+/**
+ * no-dupe-keys: se a chave repetida tem exatamente o mesmo valor da anterior, nada muda em tempo de execução.
+ * Vira "redundante" (minor, code smell). Com valor diferente continua crítico: o primeiro valor some sem aviso.
+ */
+const DUPE_RULES = ['no-dupe-keys', 'tsc/TS1117'];
+export async function calibrateDupeKeys(root, findings, overrides) {
+    // ESLint (no-dupe-keys) e TypeScript (TS1117) acusam a mesma coisa
+    const dupes = findings.filter((f) => DUPE_RULES.includes(f.ruleId) && !overrides[f.ruleId]);
+    if (!dupes.length)
+        return;
+    let ts;
+    try {
+        ts = (await import('typescript')).default;
+    }
+    catch {
+        return;
+    }
+    const byFile = new Map();
+    for (const f of dupes)
+        byFile.set(f.file, [...(byFile.get(f.file) ?? []), f]);
+    for (const [file, list] of byFile) {
+        let text;
+        try {
+            text = readFileSync(path.join(root, file), 'utf8');
+        }
+        catch {
+            continue;
+        }
+        const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, /x$/.test(file) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+        // linha da chave repetida → é igual a alguma anterior do mesmo objeto?
+        const sameAt = new Set();
+        const visit = (node) => {
+            if (ts.isObjectLiteralExpression(node)) {
+                const seen = new Map();
+                for (const p of node.properties) {
+                    if (!p.name || ts.isComputedPropertyName(p.name))
+                        continue;
+                    const key = ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNumericLiteral(p.name) || ts.isPrivateIdentifier(p.name) ? p.name.text : p.name.getText(sf);
+                    const value = (ts.isPropertyAssignment(p) ? p.initializer.getText(sf) : ts.isShorthandPropertyAssignment(p) ? key : p.getText(sf).slice(p.name.getEnd() - p.getStart(sf))).replace(/\s+/g, ' ').trim();
+                    const prev = seen.get(key) ?? [];
+                    if (prev.includes(value))
+                        sameAt.add(sf.getLineAndCharacterOfPosition(p.name.getStart(sf)).line + 1);
+                    seen.set(key, [...prev, value]);
+                }
+            }
+            ts.forEachChild(node, visit);
+        };
+        visit(sf);
+        for (const f of list) {
+            if (!sameAt.has(f.line)) {
+                f.message = `${f.message} Valor diferente da chave anterior: o primeiro valor é descartado sem aviso.`;
+                continue;
+            }
+            f.severity = 'minor';
+            f.category = 'code-smell';
+            f.why = 'chave repetida com o mesmo valor: não muda nada em execução';
+            f.message = `${f.message} Mesmo valor da chave anterior: é só redundante, pode apagar uma delas.`;
+        }
+    }
 }

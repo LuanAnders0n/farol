@@ -6,7 +6,7 @@ import { makeFinding, parseJsonLoose, run } from '../util.js';
 
 interface Pkg { name: string; version: string; license: string }
 
-/** Lê as dependências de PRODUÇÃO com suas licenças (package-lock ou pnpm). Dependências de dev não entram. */
+/** Lê as dependências de PRODUÇÃO com suas licenças (package-lock, pnpm ou yarn). Dependências de dev não entram. */
 async function prodPackages(ctx: Context): Promise<{ pkgs: Pkg[]; file: string } | { warning: string }> {
   const lock = path.join(ctx.root, 'package-lock.json');
   if (existsSync(lock)) {
@@ -31,7 +31,56 @@ async function prodPackages(ctx: Context): Promise<{ pkgs: Pkg[]; file: string }
     }
     return { pkgs, file: 'pnpm-lock.yaml' };
   }
-  return { warning: 'Sem package-lock.json nem pnpm-lock.yaml: verificação de licenças pulada.' };
+  if (existsSync(path.join(ctx.root, 'yarn.lock'))) {
+    if (!existsSync(path.join(ctx.root, 'node_modules'))) {
+      const pnp = existsSync(path.join(ctx.root, '.pnp.cjs'));
+      return { warning: pnp
+        ? 'yarn com Plug\'n\'Play (sem node_modules): licenças não verificadas. Use nodeLinker: node-modules no .yarnrc.yml para o Farol ler as dependências.'
+        : 'yarn.lock sem node_modules: rode "yarn install" antes para verificar as licenças.' };
+    }
+    return { pkgs: prodTreeFromNodeModules(ctx.root), file: 'yarn.lock' };
+  }
+  return { warning: 'Sem package-lock.json, pnpm-lock.yaml nem yarn.lock: verificação de licenças pulada.' };
+}
+
+/**
+ * Árvore de produção lida direto do node_modules (vale para yarn 1 e yarn 2+ com node-modules):
+ * parte das "dependencies" do package.json e segue as dependências de cada pacote.
+ */
+export function prodTreeFromNodeModules(root: string): Pkg[] {
+  const read = (file: string) => {
+    try { return JSON.parse(readFileSync(file, 'utf8')) as { name?: string; version?: string; license?: string | { type?: string }; licenses?: Array<{ type?: string }>; dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }; } catch { return null; }
+  };
+  const top = read(path.join(root, 'package.json'));
+  const out = new Map<string, Pkg>();
+  const visited = new Set<string>();
+  // resolve como o Node: node_modules da pasta do pacote e depois das pastas acima, até a raiz
+  const resolveDir = (name: string, fromDir: string): string | null => {
+    let dir = fromDir;
+    for (;;) {
+      const cand = path.join(dir, 'node_modules', name);
+      if (existsSync(path.join(cand, 'package.json'))) return cand;
+      if (path.resolve(dir) === path.resolve(root)) return null;
+      const up = path.dirname(dir);
+      if (up === dir) return null;
+      dir = up;
+      // sobe pulando as pastas node_modules/@escopo
+      while (path.basename(dir) === 'node_modules' || path.basename(dir).startsWith('@')) dir = path.dirname(dir);
+    }
+  };
+  const queue: Array<[string, string]> = Object.keys({ ...top?.dependencies, ...top?.optionalDependencies }).map((n) => [n, root]);
+  while (queue.length) {
+    const [name, from] = queue.shift()!;
+    const dir = resolveDir(name, from);
+    if (!dir || visited.has(dir)) continue;
+    visited.add(dir);
+    const pj = read(path.join(dir, 'package.json'));
+    if (!pj) continue;
+    const lic = typeof pj.license === 'string' ? pj.license : pj.license?.type ?? pj.licenses?.map((l) => l.type).filter(Boolean).join(' OR ') ?? '';
+    out.set(`${name}@${pj.version}`, { name, version: pj.version ?? '?', license: lic });
+    for (const dep of Object.keys({ ...pj.dependencies, ...pj.optionalDependencies })) queue.push([dep, dir]);
+  }
+  return [...out.values()];
 }
 
 /** "(MIT OR GPL-3.0)" → [["MIT"], ["GPL-3.0"]] ; "MIT AND Apache-2.0" → [["MIT","Apache-2.0"]] */

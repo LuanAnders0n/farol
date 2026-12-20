@@ -144,7 +144,9 @@ export function markNew(findings, baseline, changed) {
             isNew = false;
         }
         // problema em tempo de execução (smoke) não tem "linha alterada": sempre conta
-        if (isNew && changed && f.tool !== 'smoke' && !(f.severity === 'blocker' && f.category === 'bug')) {
+        // Erro de compilação pode nascer de mudança em outro arquivo, então com baseline ele conta mesmo fora do diff
+        // (o baseline já tirou os antigos). Sem baseline não dá para separar o legado: vale o diff.
+        if (isNew && changed && f.tool !== 'smoke' && !(baseline && f.severity === 'blocker' && f.category === 'bug')) {
             const lines = changed.get(f.file);
             if (!lines)
                 isNew = false;
